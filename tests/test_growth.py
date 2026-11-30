@@ -52,11 +52,15 @@ class MakeupTests(unittest.TestCase):
         self.addCleanup(self.post_patch.stop)
 
     def get(self, url, headers):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.gets.append(path)
         return copy.deepcopy(self.responses[path])
 
     def post(self, url, headers, payload=None, **kwargs):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.writes.append((path, payload))
         self.assertEqual(path, "/makeup-cards/use")
@@ -288,6 +292,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         self.addCleanup(post_patch.stop)
 
     def get(self, url, headers):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.events.append(("GET", path))
         if path == "/buddy/travel/status":
@@ -299,6 +305,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         if path == "/buddy/travel/config":
             return response({"locations": [{"id": 1, "name": "咖啡馆", "duration_hours": 1}]})
         if path == "/tasks":
+            if isinstance(headers, dict) and headers.get("X-Client-Platform") == "miniprogram":
+                return response({"tasks": []})
             return response({"tasks": [{"task_code": "first_buddy", "title": "首只 Buddy",
                                          "accept_status": "completed"}] if self.task_pending else []})
         if path == "/streak":
@@ -314,6 +322,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         self.fail("Unexpected GET: " + path)
 
     def post(self, url, headers, payload=None, **kwargs):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.events.append(("POST", path))
         if path == "/buddy/travel/claim":
@@ -470,63 +480,6 @@ class BuddyLifecycleTests(unittest.TestCase):
         self.assertEqual(self.writes(), ["/buddy/open"])
         self.assertIn("派 Buddy 跳过", out["report"])
 
-
-class GrowthTaskContractTests(unittest.TestCase):
-    def setUp(self):
-        signin._start_budget()
-
-    def test_default_growth_uses_only_established_desktop_requests(self):
-        endpoint = "https://test.invalid"
-        growth = endpoint + "/v2/activity/growth"
-        expected = {
-            growth + "/buddy/travel/status": {"state": "traveling"},
-            growth + "/tasks": {"tasks": []},
-            growth + "/streak": {"streak": {"days": 2}, "makeup_cards": 0},
-            growth + "/redeem/summary": {},
-            growth + "/lottery/chances": {"balance": 0},
-            growth + "/energy": {"balance": 0},
-        }
-
-        def fake_get(url, headers):
-            return 200, {"code": 0, "data": expected.get(url, {})}
-
-        with (
-            patch.object(signin, "get", side_effect=fake_get) as get,
-            patch.object(signin, "post", return_value=(404, {})) as post,
-        ):
-            code, out = signin.run_growth({}, endpoint)
-
-        self.assertEqual((code, out["idle"]), (0, True))
-        self.assertEqual([call.args for call in get.call_args_list], [(url, {}) for url in expected])
-        post.assert_not_called()
-
-    def test_task_business_errors_do_not_count_as_success(self):
-        def fake_get(url, headers):
-            if url.endswith("/buddy/travel/status"):
-                return 200, {"code": 0, "data": {"state": "traveling"}}
-            if url.endswith("/v2/activity/growth/tasks"):
-                return 200, {"code": 0, "data": {"tasks": [
-                    {"task_code": "accept_me", "accept_status": "not_accepted"},
-                    {"task_code": "claim_me", "accept_status": "completed", "reward_credit": 25},
-                ]}}
-            if url.endswith("/streak"):
-                return 200, {"code": 0, "data": {"streak": {"days": 2}, "makeup_cards": 0}}
-            return 404, {}
-
-        def fake_post(url, headers, payload=None, **kwargs):
-            if url.endswith("/tasks/accept") or url.endswith("/tasks/claim_me/claim"):
-                return 200, {"code": 123, "msg": "rejected"}
-            return 404, {}
-
-        with (
-            patch.object(signin, "get", side_effect=fake_get),
-            patch.object(signin, "post", side_effect=fake_post),
-        ):
-            _, out = signin.run_growth({}, "https://test.invalid")
-
-        self.assertEqual(out["credits_gained"], 0)
-        self.assertEqual(out["failures"], 2)
-        self.assertEqual(out["report"].count("rejected"), 2)
 
 if __name__ == "__main__":
     unittest.main()

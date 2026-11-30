@@ -1276,6 +1276,16 @@ class CreditAggregationTests(AccountTestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out["credits_gained"], 50)
 
+    def test_idle_daily_run_preserves_growth_details(self):
+        pending = [{"task_code": "unfinished"}]
+        code, out, quiet = self.run_daily_with(
+            (0, {"result": "ALREADY", "report": "已签"}),
+            (0, {"result": "GROWTH", "report": "成长", "idle": True,
+                 "remaining_credits": 0, "pending_activities": pending}))
+        self.assertEqual((code, quiet), (0, True))
+        self.assertEqual(out["remaining_credits"], 0)
+        self.assertEqual(out["pending_activities"], pending)
+
     def test_multi_account_total_uses_real_run_daily_fields(self):
         self.bind_ab()
 
@@ -1284,13 +1294,23 @@ class CreditAggregationTests(AccountTestCase):
                 return 0, {"result": "CLAIMED", "credit": 100, "report": "a 领"}
             return 0, {"result": "ALREADY", "today_credit": 100, "report": "b 已签"}
 
+        def growth(headers, endpoint):
+            token = account_token(headers)
+            return 0, {"result": "GROWTH", "report": "成长", "credits_gained": 50, "idle": False,
+                       "remaining_credits": 0 if token == "token-a" else 75.25,
+                       "pending_activities": [{"task_code": "task-a" if token == "token-a" else "task-b"}]}
+
         with patch.object(signin, "run_auto", side_effect=auto), \
-                patch.object(signin, "run_growth",
-                             return_value=(0, {"result": "GROWTH", "report": "成长",
-                                               "credits_gained": 50, "idle": False})), \
+                patch.object(signin, "run_growth", side_effect=growth), \
                 patch.object(signin, "emit") as emit:
             self.assertEqual(signin._run("auto"), 0)
-        self.assertEqual(emit.call_args.args[0]["credits_gained"], 200)
+        out = emit.call_args.args[0]
+        self.assertEqual(out["credits_gained"], 200)
+        rows = {row["account"]: row for row in out["accounts"]}
+        self.assertEqual(rows["a"]["remaining_credits"], 0)
+        self.assertEqual(rows["a"]["pending_activities"], [{"task_code": "task-a"}])
+        self.assertEqual(rows["b"]["remaining_credits"], 75.25)
+        self.assertEqual(rows["b"]["pending_activities"], [{"task_code": "task-b"}])
 
 
 class ReservedNameTests(AccountTestCase):
