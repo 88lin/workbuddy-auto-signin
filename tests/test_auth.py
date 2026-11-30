@@ -183,7 +183,13 @@ class AuthTests(unittest.TestCase):
             ((500, {"code": 0, "data": {"credit": 25}}), False),
             ((500, None), False),
             ((200, None), True),
-            ((400, {"code": 10001}), True),
+            ((200, {"code": 10001, "msg": "今日已签到"}), True),
+            ((400, {"code": 10001, "msg": "今天已签到，请勿重复签到"}), True),
+            ((400, {"code": 10001}), False),
+            ((200, {"code": 10001, "msg": "企业账号不支持该操作"}), False),
+            ((400, {"code": 10001, "msg": "企业账号不支持该操作"}), False),
+            ((200, {"code": 10001, "msg": "今日尚未完成签到"}), False),
+            ((200, {"raw": "<html>gateway error</html>"}), False),
         )
         for reply, already in cases:
             def fake_post(url, *args, **kwargs):
@@ -197,6 +203,23 @@ class AuthTests(unittest.TestCase):
                     self.assertEqual(out["result"], "ALREADY")
                 else:
                     self.assertNotIn("credit", out)
+
+    def test_enterprise_rejection_is_logged_by_the_polling_command(self):
+        status = 200, {"code": 0, "data": {"active": True, "today_checked_in": False}}
+        refused = 200, {"code": 10001, "msg": "企业账号不支持该操作"}
+        idle_growth = 0, {"result": "GROWTH", "report": "空跑", "idle": True}
+        with (
+            patch.object(signin, "post", side_effect=[status, refused]),
+            patch.object(signin, "run_growth", return_value=idle_growth),
+        ):
+            self.assertEqual(signin._run("silent-poll"), 1)
+
+        log = Path(os.environ["WORKBUDDY_SIGNIN_LOG"]).read_text(encoding="utf-8")
+        _, _, payload = log.partition("] ")
+        out = json.loads(payload)
+        self.assertEqual(out["result"], "ERROR")
+        self.assertTrue(out["needs_attention"])
+        self.assertIn("企业账号不支持该操作", out["report"])
 
     def test_successful_signin_is_preserved_if_growth_auth_fails(self):
         with patch.object(signin, "run_auto", return_value=(0, {"result": "CLAIMED", "report": "claimed"})), \
