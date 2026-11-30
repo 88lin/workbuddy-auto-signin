@@ -69,6 +69,7 @@ from datetime import date, datetime
 
 DEFAULT_ENDPOINT = "https://copilot.tencent.com"
 MINIPROGRAM_HEADERS = {"X-Client-Platform": "miniprogram"}
+GROWTH_REPORT_FIELDS = ("remaining_credits", "pending_activities")
 DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
 CAMPAIGN_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info")
@@ -478,101 +479,55 @@ def _windows_registry_runtimes(edition=EDITION_CN):
                 continue
 
 
-def _safe_single_segment(name):
-    """Ensure a version or executable name stays within its directory."""
-    return (isinstance(name, str) and bool(name) and name not in (".", "..")
-            and "/" not in name and "\\" not in name and ":" not in name
-            and re.search(r"[\x00-\x1f\x7f]", name) is None)
-
-
 def _parse_semver(text):
-    if not isinstance(text, str):
+    if not re.fullmatch(r"[0-9]{1,8}(?:\.[0-9]{1,8}){1,3}", text):
         return None
-    match = re.match(r"^\s*v?(\d+(?:\.\d+)*)", text)
-    if not match:
-        return None
-    return tuple(int(part) for part in match.group(1).split("."))
+    return tuple(int(part) for part in text.split("."))
 
 
-def _read_version_dir_executable(ver_dir, base_exe):
-    """Locate the real Electron binary inside a WorkBuddy versions/<ver>/ directory."""
-    manifest = os.path.join(ver_dir, ".versioned-layout-complete.json")
-    ver_label = os.path.basename(ver_dir)
-    if os.path.isfile(manifest):
-        try:
-            with open(manifest, "r", encoding="utf-8") as f:
-                data = json.loads(f.read(65536))
-            if isinstance(data, dict):
-                if _safe_single_segment(data.get("version")):
-                    ver_label = data["version"]
-                exe_name = data.get("executable")
-                if _safe_single_segment(exe_name):
-                    candidate = os.path.join(ver_dir, exe_name)
-                    if os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK)):
-                        return os.path.abspath(candidate), ver_label
-        except (OSError, ValueError, UnicodeError):
-            pass
-    stem, ext = os.path.splitext(base_exe)
-    for exe_name in (stem + "-app" + ext, base_exe):
-        if _safe_single_segment(exe_name):
-            candidate = os.path.join(ver_dir, exe_name)
-            if os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK)):
-                return os.path.abspath(candidate), ver_label
-    return None, None
+def _read_version_dir_executable(versions_dir, version, exe_name):
+    candidate = os.path.join(versions_dir, version, exe_name)
+    if (os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK))
+            and os.path.normcase(os.path.realpath(candidate)) == os.path.normcase(candidate)):
+        return candidate
+    return None
 
 
 def _resolve_versioned_runtime(exe_path):
-    """Resolve 5.12.1+ launcher stub to versions/<ver>/WorkBuddy-app.exe when present."""
-    root = os.path.dirname(exe_path)
+    """Find the Windows client binary in the active version directory."""
+    root = os.path.realpath(os.path.dirname(exe_path))
     versions_dir = os.path.join(root, "versions")
     if not os.path.isdir(versions_dir):
         return exe_path
-    base_exe = os.path.basename(exe_path)
-    record_path = os.path.join(root, "activation.record")
-    if os.path.isfile(record_path):
-        try:
-            with open(record_path, "r", encoding="utf-8", errors="replace") as f:
-                lines = [line.strip() for line in f.read(4096).splitlines()]
-            if len(lines) >= 4 and lines[0] == "WB-ACTIVATION-1" and _safe_single_segment(lines[3]):
-                ver_dir = os.path.join(versions_dir, lines[3])
-                if os.path.isdir(ver_dir):
-                    found, _ = _read_version_dir_executable(ver_dir, base_exe)
-                    if found:
-                        return found
-        except OSError:
-            pass
+    stem, ext = os.path.splitext(os.path.basename(exe_path))
+    exe_name = stem + "-app" + ext
     try:
-        subdirs = [name for name in os.listdir(versions_dir)
-                   if _safe_single_segment(name) and os.path.isdir(os.path.join(versions_dir, name))]
+        with open(os.path.join(root, "activation.record"), "r", encoding="utf-8") as f:
+            lines = f.read(4096).splitlines()
+        if len(lines) >= 4 and lines[0] == "WB-ACTIVATION-1" and _parse_semver(lines[3]):
+            found = _read_version_dir_executable(versions_dir, lines[3], exe_name)
+            if found:
+                return found
+    except (OSError, UnicodeError):
+        pass
+
+    try:
+        versions = [(number, name) for name in os.listdir(versions_dir)
+                    if (number := _parse_semver(name))]
     except OSError:
         return exe_path
-    subdirs.sort(key=lambda name: (_parse_semver(name) or (0,), name), reverse=True)
-    for name in subdirs:
-        found, _ = _read_version_dir_executable(os.path.join(versions_dir, name), base_exe)
+    for _, name in sorted(versions, reverse=True):
+        found = _read_version_dir_executable(versions_dir, name, exe_name)
         if found:
             return found
     return exe_path
 
 
 def _runtime_version_info(runtime_path):
-    """Best-effort version metadata for doctor output; never fails."""
     ver_dir = os.path.dirname(runtime_path)
     is_versioned = os.path.basename(os.path.dirname(ver_dir)).casefold() == "versions"
-    client_version = None
-    manifest = os.path.join(ver_dir, ".versioned-layout-complete.json")
-    if os.path.isfile(manifest):
-        try:
-            with open(manifest, "r", encoding="utf-8") as f:
-                data = json.loads(f.read(65536))
-            if isinstance(data, dict) and isinstance(data.get("version"), str) and data["version"].strip():
-                client_version = data["version"].strip()
-        except (OSError, ValueError, UnicodeError):
-            pass
-    if client_version is None and is_versioned:
-        candidate = os.path.basename(ver_dir)
-        if _parse_semver(candidate):
-            client_version = candidate
-    return is_versioned, client_version
+    version = os.path.basename(ver_dir)
+    return is_versioned, version if is_versioned and _parse_semver(version) else None
 
 
 def _parse_helper_reply(raw_bytes):
@@ -620,7 +575,8 @@ def find_workbuddy_runtime(edition=EDITION_CN):
                       for root in ("/Applications", os.path.join(home, "Applications"))]
     for path in candidates:
         if path and os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
-            return _resolve_versioned_runtime(os.path.abspath(path))
+            runtime = os.path.abspath(path)
+            return _resolve_versioned_runtime(runtime) if sys.platform == "win32" else runtime
     if sys.platform == "win32":
         with closing(_windows_registry_runtimes(edition)) as entries:
             registered = next(entries, None)
@@ -1723,6 +1679,10 @@ def _api_success(code, body):
         business_code is None or (type(business_code) is int and business_code == 0))
 
 
+def _api_json_success(code, body):
+    return isinstance(body, dict) and "raw" not in body and _api_success(code, body)
+
+
 def _makeup_candidates(streak_body, heatmap_body):
     """从日历选断登日期；makeup_dates 是已补登历史，不能作为待办清单。
 
@@ -1976,15 +1936,17 @@ def emit(out, action):
             continue
 
 
-def _is_already_checked_in(cbody):
-    """领取接口返回是否表示"今日已签"（兼容 null 与 400+code10001）。"""
-    if cbody is None:
-        return True
-    if isinstance(cbody, dict):
-        msg = cbody.get("msg") or ""
-        if cbody.get("code") == 10001 or "已签" in msg:
-            return True
-    return False
+def _is_already_checked_in(code, body):
+    """领取接口返回是否表示"今日已签"（兼容 2xx + null 与明确的已签到提示）。"""
+    if body is None:
+        return 200 <= code < 300
+    if not (200 <= code < 300 or code == 400) or not isinstance(body, dict):
+        return False
+    msg = body.get("msg")
+    return isinstance(msg, str) and re.match(
+        r"^(?:您|你)?(?:今日|今天)?(?:已经|已)(?:签到(?:过)?|签过|打卡(?:过)?)(?:了)?(?:$|[。！!，,；;\s])",
+        msg.strip(),
+    ) is not None
 
 
 def _already_report(status, via=None):
@@ -2215,7 +2177,8 @@ def run_growth(headers, endpoint):
                 continue
             if _check_auth(tcode):
                 return _stop_for_auth(tcode) if parts else (1, _auth_failure(tcode))
-            if not _note_http(tcode, tbody, "查%s任务列表" % ("" if not is_optional else ch_label)):
+            if not _note_http(tcode, tbody, "查%s任务列表" % (ch_label if is_optional else ""),
+                              required=200 <= tcode < 300):
                 tasks = [t for t in (dig(tbody, "tasks") or [])
                          if isinstance(t, dict) and _safe_route_token(t.get("task_code"))]
                 titles = {t["task_code"]: t.get("title", t["task_code"]) for t in tasks}
@@ -2224,6 +2187,7 @@ def run_growth(headers, endpoint):
                     if t["task_code"] not in attempted_accepts and not t.get("locked")
                     and t.get("accept_status") == "not_accepted"
                 ))
+                permission_denied = False
                 for i in range(0, len(pending), 20):   # 分批，别把 body 撑大
                     if _budget_left() <= 0:
                         parts.append("时间预算耗尽，剩余任务下次再接单")
@@ -2232,9 +2196,12 @@ def run_growth(headers, endpoint):
                     attempted_accepts.update(batch)
                     acode, abody = post(base + "/tasks/accept", ch_headers,
                                         {"task_codes": batch})
+                    if is_optional and acode == 403:
+                        permission_denied = True
+                        break
                     if _check_auth(acode):
                         return _stop_for_auth(acode) if parts else (1, _auth_failure(acode))
-                    accepted = _api_success(acode, abody)
+                    accepted = _api_json_success(acode, abody)
                     results = dig(abody, "results") if accepted else None
                     if not isinstance(results, list):
                         results = [{"task_code": c,
@@ -2250,6 +2217,8 @@ def run_growth(headers, endpoint):
                         else:
                             parts.append("领取任务「%s」（进度开始计）" % title)
                             successes += 1
+                if permission_denied:
+                    continue
                 for t in tasks:
                     if _budget_left() <= 0:
                         parts.append("时间预算耗尽，剩余任务奖下次再领")
@@ -2272,9 +2241,11 @@ def run_growth(headers, endpoint):
                     title = titles.get(code, code)
                     try:
                         ccode, cbody = post(base + "/tasks/%s/claim" % code, ch_headers, {})
+                        if is_optional and ccode == 403:
+                            break
                         if _check_auth(ccode):
                             return _stop_for_auth(ccode) if parts else (1, _auth_failure(ccode))
-                        claimed = _api_success(ccode, cbody)
+                        claimed = _api_json_success(ccode, cbody)
                         if claimed and not dig(cbody, "already_claimed"):
                             rc = _first_int(cbody, "credit", t.get("reward_credit"))
                             re_ = _first_int(cbody, "energy", t.get("reward_energy"))
@@ -2315,7 +2286,7 @@ def run_growth(headers, endpoint):
                     if not _safe_route_token(tcode):
                         continue
                     tstatus = str(t.get("status") or t.get("accept_status") or "").lower()
-                    if tstatus == "claimed" or t.get("claimed"):
+                    if tstatus in ("claimed", "locked") or t.get("locked") or t.get("claimed"):
                         continue
                     if tstatus != "completed" and not _task_progress_done(t):
                         continue
@@ -2323,15 +2294,9 @@ def run_growth(headers, endpoint):
                         break
                     claim_url = "%s/activity/growth/tasks/%s/claim" % (endpoint, tcode)
                     ccode, cbody = post(claim_url, headers, {})
-                    if ccode == 400:
-                        ccode, cbody = post(
-                            claim_url,
-                            dict(headers, **{"x-client-platform": "web"}),
-                            {},
-                        )
                     if ccode == 401:
                         return _stop_for_auth(ccode) if parts else (1, _auth_failure(ccode))
-                    if 200 <= ccode < 300 and _api_success(ccode, cbody) and not dig(cbody, "already_claimed"):
+                    if _api_json_success(ccode, cbody) and not dig(cbody, "already_claimed"):
                         got = _first_int(cbody, "credit", t.get("reward_credit"))
                         credits_gained += got
                         parts.append("领等级任务「%s」+%s 积分" % (t.get("title", tcode), fmt_credit(got)))
@@ -2352,13 +2317,13 @@ def run_growth(headers, endpoint):
                 return _stop_for_auth(bcode) if parts else (1, _auth_failure(bcode))
             if not (200 <= bcode < 300 and _api_success(bcode, bbody)):
                 continue
-            if dig(bbody, "active") is True and not dig(bbody, "claimed"):
+            if dig(bbody, "active") is True and dig(bbody, "claimed") in (False, 0):
                 credit_num = as_int(dig(bbody, "credit_num"), 0)
                 if credit_num > 0:
                     ccode, cbody = post(endpoint + claim_path, headers, {})
                     if ccode == 401:
                         return _stop_for_auth(ccode) if parts else (1, _auth_failure(ccode))
-                    if 200 <= ccode < 300 and _api_success(ccode, cbody):
+                    if _api_json_success(ccode, cbody):
                         got = _first_int(cbody, "credit", credit_num)
                         credits_gained += got
                         parts.append("领%s +%s 积分" % (blabel, fmt_credit(got)))
@@ -2416,7 +2381,7 @@ def run_growth(headers, endpoint):
                         )
                         if ccode == 401:
                             return _stop_for_auth(ccode) if parts else (1, _auth_failure(ccode))
-                        if 200 <= ccode < 300 and _api_success(ccode, cbody):
+                        if _api_json_success(ccode, cbody):
                             got = _first_int(cbody, "credit", t.get("reward_credit"))
                             credits_gained += got
                             parts.append("领活动「%s」+%s 积分" % (t.get("title", tcode), fmt_credit(got)))
@@ -2748,10 +2713,11 @@ def run_auto(headers, endpoint):
         }
     if scode in (401, 403):
         return 1, _auth_failure(scode)
-    if not (200 <= scode < 300):
+    if not _api_success(scode, sbody):
+        detail = dig(sbody, "msg") or _http_label(scode)
         return 1, {
             "result": "ERROR",
-            "report": "签到接口返回异常（HTTP %s），请重新登录客户端或稍后重试" % scode,
+            "report": "签到状态查询失败（%s）" % detail,
             "http": scode,
             "status_body": sbody,
         }
@@ -2764,8 +2730,14 @@ def run_auto(headers, endpoint):
         report = "签到活动未开启" + ("（%s）" % activity_name if activity_name else "")
         return 0, {"result": "INACTIVE", "report": report, "active": False}
 
-    if dig(status, "today_checked_in") in (True, 1):
+    checked_in = dig(status, "today_checked_in")
+    if checked_in in (True, 1):
         return 0, _already_report(status)
+    if checked_in not in (False, 0):
+        return 1, {
+            "result": "UNKNOWN",
+            "report": "签到状态缺失或无法识别，跳过本轮领取",
+        }
 
     ccode, cbody = post(endpoint + "/v2/billing/meter/daily-checkin", headers, retry=True)
 
@@ -2780,15 +2752,15 @@ def run_auto(headers, endpoint):
     if ccode in (401, 403):
         return 1, _auth_failure(ccode)
 
-    if _is_already_checked_in(cbody):
+    if _is_already_checked_in(ccode, cbody):
         scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, retry=True)
-        fresh = sbody2 if (200 <= scode2 < 300 and isinstance(sbody2, dict)) else status
+        fresh = sbody2 if isinstance(sbody2, dict) and _api_success(scode2, sbody2) else status
         return 0, _already_report(fresh, via="今日已签过（服务端判定已领取）")
 
     credit = dig(cbody, "credit")
-    if credit is not None:
+    if _api_success(ccode, cbody) and credit is not None:
         scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, retry=True)
-        fresh = sbody2 if (200 <= scode2 < 300 and isinstance(sbody2, dict)) else status
+        fresh = sbody2 if isinstance(sbody2, dict) and _api_success(scode2, sbody2) else status
         streak_days = dig(fresh, "streak_days") or dig(status, "streak_days")
         total_credits = dig(fresh, "total_credits")
         is_streak_day = dig(fresh, "is_streak_day")
@@ -2859,6 +2831,7 @@ def run_daily(headers, endpoint):
                           "report": "成长中心异常（%s: %s）" % (type(e).__name__, e)}
     out["growth"] = gout.get("report")
     out["growth_result"] = gout.get("result")
+    out.update({key: gout[key] for key in GROWTH_REPORT_FIELDS if key in gout})
     # 统一积分口径：本次新领到的 = 签到实发（仅 CLAIMED）+ 成长中心实发。
     # ALREADY 里的 today_credit / total_credits 是历史值，绝不能算进"本次新增"，否则
     # 多账号汇总会把每天的历史积分重复累加。
@@ -3035,10 +3008,10 @@ def _dispatch(action, headers, endpoint):
             out = dict(_auth_failure(scode), step="status")
             steps.append(out)
             return 1, out, False, steps
-        out = {"step": "status", "http": scode, "body": sbody,
-               "needs_attention": not 200 <= scode < 300}
+        ok = _api_json_success(scode, sbody)
+        out = {"step": "status", "http": scode, "body": sbody, "needs_attention": not ok}
         steps.append(out)
-        if not 200 <= scode < 300:
+        if not ok:
             return 1, out, False, steps
 
     if action in ("claim", "all"):
@@ -3047,7 +3020,7 @@ def _dispatch(action, headers, endpoint):
             out = dict(_auth_failure(ccode), step="claim")
             steps.append(out)
             return 1, out, False, steps
-        success = 200 <= ccode < 300 or (ccode == 400 and _is_already_checked_in(cbody))
+        success = _is_already_checked_in(ccode, cbody) or _api_json_success(ccode, cbody)
         out = {"step": "claim", "http": ccode, "body": cbody, "needs_attention": not success}
         steps.append(out)
         return (0 if success else 1), out, False, steps
@@ -3142,6 +3115,7 @@ def _run_rotation(action, contexts, warnings):
         credits += as_int(out.get("credits_gained"), 0)
         row = {"account": label or "客户端当前登录", "result": out.get("result"),
                "code": code, "report": out.get("report")}
+        row.update({key: out[key] for key in GROWTH_REPORT_FIELDS if key in out})
         if out.get("uid_hint"):
             row["uid"] = out["uid_hint"]
         results.append(row)

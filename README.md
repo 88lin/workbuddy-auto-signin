@@ -400,7 +400,7 @@ python signin.py bind <名字> --force
 
 Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现客户端。只有默认目录找不到时，才读取当前用户和本机的 32/64 位卸载注册条目，支持自定义安装目录、带空格或逗号的路径。注册表权限不足或条目失效会跳过；未登记的安装仍可用 `WORKBUDDY_EXE` 指定路径。注册表探测只读取信息，不修改注册表，也不执行卸载命令。
 
-自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现阶段会优先读取 `activation.record` 与 `.versioned-layout-complete.json` 解析出实际主程序（缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；`WORKBUDDY_EXE` 显式覆盖时仍保持原样透传（5.12.1+ 请直接指向 `WorkBuddy-app.exe`）。
+自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现优先从 `activation.record` 读取激活版本，再在对应目录寻找固定名称的客户端主程序（激活记录缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；`WORKBUDDY_EXE` 显式覆盖时仍保持原样透传（5.12.1+ 请直接指向 `WorkBuddy-app.exe`）。
 
 签到流程：
 
@@ -408,7 +408,7 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 2. 🔍 **查询** `POST /v2/billing/meter/checkin-activity-status` —— 今天是否已领？
 3. 🎁 **领取** 若未领，`POST /v2/billing/meter/daily-checkin`
 4. 🐱 **成长中心** 领旅行礼物 → 派 Buddy → 同步扫描桌面与小程序（`miniprogram`）成长任务并去重接单与领奖 → 检查等级任务、新手礼包与补偿状态 → 轮询官方横幅与 `/portal/activity/tasks` 已达标活动奖励 → 断登自动补登（有补登卡时，每轮最多补一天）→ 连登奖励兑换 → 开盲盒 → 能量开 Buddy 盲盒（零伪造埋点，仅领取已达标或开放的幂等奖励）
-5. 📤 **输出** 一行 JSON，`report` 字段是人话汇报，并汇总当前剩余积分（`remaining_credits`）与未完成官方活动提醒（`pending_activities`）
+5. 📤 **输出** 一行 JSON，`report` 字段是人话汇报，并汇总当前剩余积分（`remaining_credits`）与未完成官方活动提醒（`pending_activities`）。多账号运行时，这两个字段在对应的 `accounts[]` 项中。
 
 补登只从服务端活跃日历中选择**当月、今天之前、活动上线之后且活跃分数为零**的日期，优先补最近的断点，每轮最多用一张卡。`makeup_dates` 是**已补登记录**，这些日期会被排除；日历缺失或格式异常时停止补登并提醒，不推测缺失日期的状态。规则与验证依据见[补登兼容说明](docs/plans/makeup-compatibility.md)。
 

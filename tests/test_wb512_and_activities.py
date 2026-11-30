@@ -1,4 +1,4 @@
-"""Tests for WorkBuddy 5.12.1 launcher resolution, helper line parsing, and safe credit activities."""
+"""Tests for WorkBuddy 5.12.1 launcher resolution and helper line parsing."""
 
 import json
 import os
@@ -18,7 +18,7 @@ class VersionedRuntimeDiscoveryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / "WorkBuddy"
+        self.root = Path(self.temp.name).resolve() / "WorkBuddy"
         self.root.mkdir()
         self.launcher = self.root / "WorkBuddy.exe"
         self.launcher.write_bytes(b"launcher")
@@ -57,18 +57,14 @@ class VersionedRuntimeDiscoveryTests(unittest.TestCase):
         resolved = signin._resolve_versioned_runtime(str(self.launcher))
         self.assertEqual(resolved, os.path.abspath(str(newest)))
 
-    def test_falls_back_to_suffix_exe_when_manifest_missing_or_unsafe(self):
-        vdir = self.root / "versions" / "5.12.2"
-        vdir.mkdir(parents=True)
-        (vdir / ".versioned-layout-complete.json").write_text(
-            json.dumps({"version": "5.12.2", "executable": "../outside.exe"}),
-            encoding="utf-8",
-        )
-        fallback_exe = vdir / "WorkBuddy-app.exe"
-        fallback_exe.write_bytes(b"app")
-        os.chmod(fallback_exe, 0o755)
-        resolved = signin._resolve_versioned_runtime(str(self.launcher))
-        self.assertEqual(resolved, os.path.abspath(str(fallback_exe)))
+    def test_fixed_executable_is_discovered_without_manifest(self):
+        target = self._make_version("5.12.2", manifest=False)
+        self.assertEqual(signin._resolve_versioned_runtime(str(self.launcher)), str(target))
+
+    def test_manifest_cannot_select_an_unrelated_executable(self):
+        target = self._make_version("5.12.1", manifest=False)
+        self._make_version("5.12.1", exe_name="OtherRuntime.exe")
+        self.assertEqual(signin._resolve_versioned_runtime(str(self.launcher)), str(target))
 
     def test_explicit_override_is_not_rewritten_even_if_versions_exists(self):
         self._make_version("5.12.1")
@@ -230,6 +226,76 @@ class NewCreditActivitiesTests(unittest.TestCase):
         self.assertEqual(out["credits_gained"], 0)
         self.assertEqual(out["failures"], 2)
         self.assertEqual(out["report"].count("rejected"), 2)
+
+    def test_growth_writes_require_usable_status_and_receipts(self):
+        def fake_get(url, headers):
+            if url.endswith("/buddy/travel/status"):
+                return 200, {"data": {"state": "traveling"}}
+            if url.endswith("/v2/activity/growth/tasks"):
+                if headers.get("X-Client-Platform") == "miniprogram":
+                    return 404, {}
+                return 200, {"code": 123, "data": {"tasks": [
+                    {"task_code": "rejected", "accept_status": "completed", "reward_credit": 50},
+                ]}}
+            if url.endswith("/activity/growth/tasks"):
+                return 200, {"data": {"tasks": [
+                    {"code": "locked", "status": "locked", "progress": {"current": 1, "target": 1}},
+                    {"code": "declined", "status": "completed"},
+                ]}}
+            if url.endswith("/streak"):
+                return 200, {"data": {"makeup_cards": 0}}
+            return 404, {}
+
+        def fake_post(url, headers, payload=None, **kwargs):
+            if url.endswith("/check-gift-claimed"):
+                return 200, {"data": {"active": True, "credit_num": 100}}
+            if url.endswith("/compensation-status"):
+                return 200, {"data": {"active": True, "claimed": False, "credit_num": 200}}
+            if url.endswith("/claim-compensation"):
+                return 200, {"raw": "<html>upstream error</html>"}
+            return 400, {}
+
+        with (
+            patch.object(signin, "get", side_effect=fake_get),
+            patch.object(signin, "post", side_effect=fake_post) as post,
+        ):
+            _, out = signin.run_growth({}, "https://test.invalid")
+
+        writes = [call.args[0].removeprefix("https://test.invalid") for call in post.call_args_list]
+        claims = [url for url in writes if url.endswith("/claim") or "/claim-" in url]
+        self.assertEqual(claims, ["/activity/growth/tasks/declined/claim", "/billing/meter/claim-compensation"])
+        self.assertEqual(out["credits_gained"], 0)
+
+    def test_miniprogram_permission_denial_leaves_desktop_growth_running(self):
+        for stage in ("accept", "claim"):
+            def fake_get(url, headers):
+                if url.endswith("/buddy/travel/status"):
+                    return 200, {"data": {"state": "traveling"}}
+                if url.endswith("/v2/activity/growth/tasks"):
+                    tasks = []
+                    if headers.get("X-Client-Platform") == "miniprogram":
+                        tasks = [{"task_code": "first", "accept_status":
+                                  "not_accepted" if stage == "accept" else "completed"},
+                                 {"task_code": "second", "accept_status": "completed"}]
+                    return 200, {"data": {"tasks": tasks}}
+                if url.endswith("/streak"):
+                    return 200, {"data": {"streak": {"days": 2}, "makeup_cards": 0}}
+                return 404, {}
+
+            def fake_post(url, headers, payload=None, **kwargs):
+                if "/v2/activity/growth/tasks/" in url:
+                    return 403, {}
+                return 404, {}
+
+            with (
+                self.subTest(stage=stage),
+                patch.object(signin, "get", side_effect=fake_get),
+                patch.object(signin, "post", side_effect=fake_post) as post,
+            ):
+                code, out = signin.run_growth({}, "https://test.invalid")
+                self.assertEqual((code, out.get("streak_days")), (0, 2))
+                writes = [c for c in post.call_args_list if "/v2/activity/growth/tasks/" in c.args[0]]
+                self.assertEqual(len(writes), 1)
 
     def test_optional_endpoints_offline_keep_poll_idle(self):
         def fake_get(url, headers):
