@@ -69,6 +69,7 @@ from datetime import date, datetime
 
 DEFAULT_ENDPOINT = "https://copilot.tencent.com"
 MINIPROGRAM_HEADERS = {"X-Client-Platform": "miniprogram"}
+GROWTH_REPORT_FIELDS = ("remaining_credits", "pending_activities")
 DEFAULT_CAMPAIGN_CODES = ("campaign_reporter_2026",)
 CAMPAIGN_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info")
@@ -1976,15 +1977,14 @@ def emit(out, action):
             continue
 
 
-def _is_already_checked_in(cbody):
-    """领取接口返回是否表示"今日已签"（兼容 null 与 400+code10001）。"""
-    if cbody is None:
-        return True
-    if isinstance(cbody, dict):
-        msg = cbody.get("msg") or ""
-        if cbody.get("code") == 10001 or "已签" in msg:
-            return True
-    return False
+def _is_already_checked_in(code, body):
+    """领取接口返回是否表示"今日已签"（兼容 2xx + null 与 400 + code 10001）。"""
+    if body is None:
+        return 200 <= code < 300
+    if not (200 <= code < 300 or code == 400) or not isinstance(body, dict):
+        return False
+    msg = body.get("msg")
+    return body.get("code") == 10001 or (isinstance(msg, str) and "已签" in msg)
 
 
 def _already_report(status, via=None):
@@ -2748,10 +2748,11 @@ def run_auto(headers, endpoint):
         }
     if scode in (401, 403):
         return 1, _auth_failure(scode)
-    if not (200 <= scode < 300):
+    if not _api_success(scode, sbody):
+        detail = dig(sbody, "msg") or _http_label(scode)
         return 1, {
             "result": "ERROR",
-            "report": "签到接口返回异常（HTTP %s），请重新登录客户端或稍后重试" % scode,
+            "report": "签到状态查询失败（%s）" % detail,
             "http": scode,
             "status_body": sbody,
         }
@@ -2764,8 +2765,14 @@ def run_auto(headers, endpoint):
         report = "签到活动未开启" + ("（%s）" % activity_name if activity_name else "")
         return 0, {"result": "INACTIVE", "report": report, "active": False}
 
-    if dig(status, "today_checked_in") in (True, 1):
+    checked_in = dig(status, "today_checked_in")
+    if checked_in in (True, 1):
         return 0, _already_report(status)
+    if checked_in not in (False, 0):
+        return 1, {
+            "result": "UNKNOWN",
+            "report": "签到状态缺失或无法识别，跳过本轮领取",
+        }
 
     ccode, cbody = post(endpoint + "/v2/billing/meter/daily-checkin", headers, retry=True)
 
@@ -2780,15 +2787,15 @@ def run_auto(headers, endpoint):
     if ccode in (401, 403):
         return 1, _auth_failure(ccode)
 
-    if _is_already_checked_in(cbody):
+    if _is_already_checked_in(ccode, cbody):
         scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, retry=True)
-        fresh = sbody2 if (200 <= scode2 < 300 and isinstance(sbody2, dict)) else status
+        fresh = sbody2 if isinstance(sbody2, dict) and _api_success(scode2, sbody2) else status
         return 0, _already_report(fresh, via="今日已签过（服务端判定已领取）")
 
     credit = dig(cbody, "credit")
-    if credit is not None:
+    if _api_success(ccode, cbody) and credit is not None:
         scode2, sbody2 = post(endpoint + "/v2/billing/meter/checkin-activity-status", headers, retry=True)
-        fresh = sbody2 if (200 <= scode2 < 300 and isinstance(sbody2, dict)) else status
+        fresh = sbody2 if isinstance(sbody2, dict) and _api_success(scode2, sbody2) else status
         streak_days = dig(fresh, "streak_days") or dig(status, "streak_days")
         total_credits = dig(fresh, "total_credits")
         is_streak_day = dig(fresh, "is_streak_day")
@@ -2859,6 +2866,7 @@ def run_daily(headers, endpoint):
                           "report": "成长中心异常（%s: %s）" % (type(e).__name__, e)}
     out["growth"] = gout.get("report")
     out["growth_result"] = gout.get("result")
+    out.update({key: gout[key] for key in GROWTH_REPORT_FIELDS if key in gout})
     # 统一积分口径：本次新领到的 = 签到实发（仅 CLAIMED）+ 成长中心实发。
     # ALREADY 里的 today_credit / total_credits 是历史值，绝不能算进"本次新增"，否则
     # 多账号汇总会把每天的历史积分重复累加。
@@ -3035,10 +3043,10 @@ def _dispatch(action, headers, endpoint):
             out = dict(_auth_failure(scode), step="status")
             steps.append(out)
             return 1, out, False, steps
-        out = {"step": "status", "http": scode, "body": sbody,
-               "needs_attention": not 200 <= scode < 300}
+        ok = _api_success(scode, sbody)
+        out = {"step": "status", "http": scode, "body": sbody, "needs_attention": not ok}
         steps.append(out)
-        if not 200 <= scode < 300:
+        if not ok:
             return 1, out, False, steps
 
     if action in ("claim", "all"):
@@ -3047,7 +3055,7 @@ def _dispatch(action, headers, endpoint):
             out = dict(_auth_failure(ccode), step="claim")
             steps.append(out)
             return 1, out, False, steps
-        success = 200 <= ccode < 300 or (ccode == 400 and _is_already_checked_in(cbody))
+        success = _api_success(ccode, cbody) or _is_already_checked_in(ccode, cbody)
         out = {"step": "claim", "http": ccode, "body": cbody, "needs_attention": not success}
         steps.append(out)
         return (0 if success else 1), out, False, steps
@@ -3142,6 +3150,7 @@ def _run_rotation(action, contexts, warnings):
         credits += as_int(out.get("credits_gained"), 0)
         row = {"account": label or "客户端当前登录", "result": out.get("result"),
                "code": code, "report": out.get("report")}
+        row.update({key: out[key] for key in GROWTH_REPORT_FIELDS if key in out})
         if out.get("uid_hint"):
             row["uid"] = out["uid_hint"]
         results.append(row)
