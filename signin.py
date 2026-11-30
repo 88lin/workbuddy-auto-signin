@@ -2014,110 +2014,6 @@ def _already_report(status, via=None):
     }
 
 
-def run_growth(headers, endpoint):
-    """成长中心自动化：领旅行礼物→领任务→补登→连登兑换→开盲盒→能量开 Buddy→派出→汇报。
-
-    各子步骤单独 try，一段失败不影响其余领取；认证或权限拒绝时结束本轮。
-    """
-    base = endpoint + "/v2/activity/growth"
-    parts = []
-    credits_gained = 0
-    failures = 0        # 全部失败项，仅用于汇报
-    hard_failures = 0   # 其中"需要关注"的那些，只有它们影响退出码
-    successes = 0
-
-    def _check_auth(code):
-        """已知业务 403 由调用方先处理，其余认证/权限拒绝结束本轮。"""
-        return code in (401, 403)
-
-    def _stop_for_auth(code):
-        # 派出已移到奖励领取之后；即使被拒，也必须保留本轮已到账的奖励。
-        out = _auth_failure(code)
-        out["report"] = "；".join(parts + [out["report"]])
-        out["credits_gained"] = credits_gained
-        return 1, out
-
-    def _note_http(code, body, label, required=False):
-        """前置查询接口非 2xx 时的统一记录；返回 True 表示调用方应跳过后续处理。
-
-        硬失败（5xx / 网络不可达 / 预算耗尽）必须计入 failures：否则整轮
-        successes=0 且 failures=0 会被判成 idle，轮询既不写日志又返回 0，
-        服务端故障彻底无声无息。旅行模块早就这么做了，其余各段没跟上。
-
-        一般查询的 4xx 只进报告、不计失败。影响写操作的前置查询用 required=True：
-        查询失败或业务码非零时必须提醒，不能把未知状态解释为可安全操作。
-        """
-        nonlocal failures, hard_failures
-        if 200 <= code < 300 and (not required or _api_success(code, body)):
-            return False
-        reason = _http_label(code)
-        detail = ""
-        if isinstance(body, dict):
-            detail = str(body.get("error") or body.get("msg") or "")
-        # 状态码与服务端给的详情都保留：只知道 500 无法判断影响，只知道 "timed out"
-        # 又看不出是网络还是服务端，轮询日志里这两者都想要
-        parts.append("%s失败：%s" % (label, "%s（%s）" % (reason, detail)
-                                     if detail and detail != reason else (detail or reason)))
-        if required or _is_hard_failure(code):
-            failures += 1
-            hard_failures += 1
-        return True
-
-    # --- 1. Buddy 旅行：先领已有礼物，派出放到能量开 Buddy 之后 ---
-    # 开 Buddy 会覆盖旅行记录；只有明确 idle 才能开，状态未知也不能放行。
-    travel = None
-    daily_limit = False
-    try:
-        scode, sbody = get(base + "/buddy/travel/status", headers)
-        if scode == CODE_BUDGET_OUT:
-            return 1, {"result": "TIMEOUT",
-                       "report": "时间预算耗尽，成长中心跳过，下次自动重试"}
-        if scode == CODE_NO_NETWORK:
-            # 网络不可达就立刻收手，别把后续 5 个接口的重试+等待全跑一遍
-            return 1, {"result": "NETWORK",
-                       "report": "网络不可达，成长中心跳过（%s）" % (sbody.get("error") or "")}
-        if _check_auth(scode):
-            return 1, _auth_failure(scode)
-        if not _note_http(scode, sbody, "查旅行状态", required=True):
-            state = dig(sbody, "state")
-            if state in ("idle", "traveling", "arrived"):
-                travel = state
-                daily_limit = bool(dig(sbody, "daily_limit_reached"))
-            else:
-                parts.append("旅行状态无法识别，跳过开 Buddy 与派出")
-                failures += 1
-                hard_failures += 1
-        if travel == "arrived":
-            record_id = dig(sbody, "record_id")
-            ccode, cbody = post(base + "/buddy/travel/claim", headers, {"record_id": record_id})
-            if _check_auth(ccode):
-                return 1, _auth_failure(ccode)
-            if _api_success(ccode, cbody) and dig(cbody, "reward_credit") is not None:
-                got = as_int(dig(cbody, "reward_credit"))
-                credits_gained += got
-                parts.append("领旅行礼物 +%s 积分" % fmt_credit(got))
-                successes += 1
-                travel = "idle"  # 确认领取成功后，才允许开 Buddy 或派出。
-            else:
-                # 领失败：带出业务 msg，不再说"HTTP 200"；也不派 Buddy 出发，避免覆盖未领取的奖励
-                msg = (dig(cbody, "msg") or "") if isinstance(cbody, dict) else ""
-                parts.append("领旅行礼物失败：%s" % (msg or "HTTP %s" % ccode))
-                failures += 1
-                hard_failures += _is_hard_failure(ccode)
-        if travel == "idle" and daily_limit:
-            # 今日名额已用完：直接收手，不碰 config/depart，省掉两个请求和一条必然的失败
-            parts.append("今日旅行名额已用完")
-        elif travel == "traveling":
-            location = dig(sbody, "location")
-            loc_name = location.get("name", "?") if isinstance(location, dict) else "?"
-            # arrive_at / server_now 是服务端时间戳，比本地时钟可靠
-            parts.append("Buddy 旅行中（%s%s）" % (
-                loc_name, _fmt_eta(dig(sbody, "arrive_at"), dig(sbody, "server_now"))))
-    except Exception as e:
-        parts.append("旅行模块异常（%s: %s）" % (type(e).__name__, e))
-        failures += 1
-        hard_failures += 1
-
 def _task_progress_done(task):
     """任务进度已达目标时视为可领奖，兜底状态字段延迟翻转。"""
     prog = task.get("progress") if isinstance(task, dict) else None
@@ -2301,7 +2197,9 @@ def run_growth(headers, endpoint):
         hard_failures += 1
 
     # --- 2. 多端任务领奖（桌面 + 小程序通道，按 task_code 去重；不伪造任何事件）---
-    seen_task_codes = set()
+    attempted_accepts = set()
+    attempted_claims = set()
+    pending_task_hints = {}
     task_channels = (
         ("桌面", headers, False),
         ("小程序", dict(headers, **MINIPROGRAM_HEADERS), True),
@@ -2313,33 +2211,34 @@ def run_growth(headers, endpoint):
             break
         try:
             tcode, tbody = get(base + "/tasks", ch_headers)
+            if is_optional and tcode in (400, 403, 404):
+                continue
             if _check_auth(tcode):
                 return _stop_for_auth(tcode) if parts else (1, _auth_failure(tcode))
-            if is_optional and tcode in (400, 404):
-                continue
             if not _note_http(tcode, tbody, "查%s任务列表" % ("" if not is_optional else ch_label)):
                 tasks = [t for t in (dig(tbody, "tasks") or [])
-                         if isinstance(t, dict) and t.get("task_code") not in seen_task_codes]
-                for t in tasks:
-                    if t.get("task_code"):
-                        seen_task_codes.add(t.get("task_code"))
-                titles = {t.get("task_code"): t.get("title", t.get("task_code")) for t in tasks}
-                pending = [t.get("task_code") for t in tasks
-                           if t.get("task_code") and not t.get("locked")
-                           and t.get("accept_status") == "not_accepted"]
+                         if isinstance(t, dict) and _safe_route_token(t.get("task_code"))]
+                titles = {t["task_code"]: t.get("title", t["task_code"]) for t in tasks}
+                pending = list(dict.fromkeys(
+                    t["task_code"] for t in tasks
+                    if t["task_code"] not in attempted_accepts and not t.get("locked")
+                    and t.get("accept_status") == "not_accepted"
+                ))
                 for i in range(0, len(pending), 20):   # 分批，别把 body 撑大
                     if _budget_left() <= 0:
                         parts.append("时间预算耗尽，剩余任务下次再接单")
                         break
                     batch = pending[i:i + 20]
+                    attempted_accepts.update(batch)
                     acode, abody = post(base + "/tasks/accept", ch_headers,
                                         {"task_codes": batch})
                     if _check_auth(acode):
                         return _stop_for_auth(acode) if parts else (1, _auth_failure(acode))
-                    results = dig(abody, "results")
+                    accepted = _api_success(acode, abody)
+                    results = dig(abody, "results") if accepted else None
                     if not isinstance(results, list):
                         results = [{"task_code": c,
-                                    "status": "ok" if 200 <= acode < 300 else "error",
+                                    "status": "ok" if accepted else "error",
                                     "message": dig(abody, "msg")} for c in batch]
                     for r in results:
                         title = titles.get(r.get("task_code"), r.get("task_code"))
@@ -2355,12 +2254,12 @@ def run_growth(headers, endpoint):
                     if _budget_left() <= 0:
                         parts.append("时间预算耗尽，剩余任务奖下次再领")
                         break
-                    code = t.get("task_code")
-                    if not code or t.get("locked") or t.get("accept_status") == "claimed" or t.get("claimed"):
+                    code = t["task_code"]
+                    if code in attempted_claims or t.get("locked") or t.get("accept_status") == "claimed" or t.get("claimed"):
                         continue
                     if t.get("accept_status") != "completed" and not _task_progress_done(t):
-                        if t.get("valid_end") and len(pending_activities) < 10:
-                            pending_activities.append({
+                        if t.get("valid_end") and len(pending_task_hints) < 10:
+                            pending_task_hints.setdefault(code, {
                                 "source": ch_label,
                                 "task_code": code,
                                 "title": titles.get(code, code),
@@ -2368,18 +2267,21 @@ def run_growth(headers, endpoint):
                                 "reward_credit": as_int(t.get("reward_credit"), 0),
                             })
                         continue
+                    attempted_claims.add(code)
+                    pending_task_hints.pop(code, None)
                     title = titles.get(code, code)
                     try:
                         ccode, cbody = post(base + "/tasks/%s/claim" % code, ch_headers, {})
                         if _check_auth(ccode):
                             return _stop_for_auth(ccode) if parts else (1, _auth_failure(ccode))
-                        if 200 <= ccode < 300 and not dig(cbody, "already_claimed"):
+                        claimed = _api_success(ccode, cbody)
+                        if claimed and not dig(cbody, "already_claimed"):
                             rc = _first_int(cbody, "credit", t.get("reward_credit"))
                             re_ = _first_int(cbody, "energy", t.get("reward_energy"))
                             credits_gained += rc
                             parts.append("领任务奖「%s」+credit%s+energy%s" % (title, rc, re_))
                             successes += 1
-                        elif 200 <= ccode < 300:
+                        elif claimed:
                             parts.append("任务奖「%s」已领过" % title)
                         else:
                             parts.append("领任务奖「%s」失败：%s" % (
@@ -2396,6 +2298,8 @@ def run_growth(headers, endpoint):
                 parts.append("任务模块异常（%s: %s）" % (type(e).__name__, e))
                 failures += 1
                 hard_failures += 1
+
+    pending_activities.extend(pending_task_hints.values())
 
     # --- 2b. 等级任务领奖（仅读取并补领已完成未领的奖励，无 /v2 前缀；404/400 静默跳过）---
     if _budget_left() > 0:

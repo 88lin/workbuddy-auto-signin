@@ -133,6 +133,8 @@ class NewCreditActivitiesTests(unittest.TestCase):
                 return 200, {"code": 0, "data": {"tasks": [
                     {"task_code": "desktop_done", "title": "桌面完成任务", "accept_status": "in_progress",
                      "progress": {"current": 1, "target": 1}, "reward_credit": 20, "reward_energy": 2},
+                    {"task_code": "mp_seq_1", "accept_status": "in_progress",
+                     "progress": {"current": 0, "target": 1}, "valid_end": "2026-12-01"},
                 ]}}
             if url.endswith("/activity/growth/tasks"):
                 return 200, {"code": 0, "data": {"tasks": [
@@ -201,11 +203,41 @@ class NewCreditActivitiesTests(unittest.TestCase):
         # never spoof /viewed
         self.assertFalse(any("/viewed" in u for u, _ in posts))
 
+    def test_task_business_errors_do_not_count_as_success(self):
+        def fake_get(url, headers):
+            if url.endswith("/buddy/travel/status"):
+                return 200, {"code": 0, "data": {"state": "traveling"}}
+            if url.endswith("/v2/activity/growth/tasks"):
+                return 200, {"code": 0, "data": {"tasks": [
+                    {"task_code": "accept_me", "accept_status": "not_accepted"},
+                    {"task_code": "claim_me", "accept_status": "completed", "reward_credit": 25},
+                ]}}
+            if url.endswith("/streak"):
+                return 200, {"code": 0, "data": {"streak": {"days": 2}, "makeup_cards": 0}}
+            return 404, {}
+
+        def fake_post(url, headers, payload=None, **kwargs):
+            if url.endswith("/tasks/accept") or url.endswith("/tasks/claim_me/claim"):
+                return 200, {"code": 123, "msg": "rejected"}
+            return 404, {}
+
+        with (
+            patch.object(signin, "get", side_effect=fake_get),
+            patch.object(signin, "post", side_effect=fake_post),
+        ):
+            _, out = signin.run_growth({}, "https://test.invalid")
+
+        self.assertEqual(out["credits_gained"], 0)
+        self.assertEqual(out["failures"], 2)
+        self.assertEqual(out["report"].count("rejected"), 2)
+
     def test_optional_endpoints_offline_keep_poll_idle(self):
         def fake_get(url, headers):
             if url.endswith("/buddy/travel/status"):
                 return 200, {"code": 0, "data": {"state": "traveling", "location": {"name": "咖啡馆"}, "arrive_at": 0, "server_now": 0}}
             if url.endswith("/v2/activity/growth/tasks"):
+                if headers.get("X-Client-Platform") == "miniprogram":
+                    return optional_http, {}
                 return 200, {"code": 0, "data": {"tasks": []}}
             if url.endswith("/v2/activity/workbuddy/banner"):
                 return 200, {"code": 12302, "msg": "activity is offline"}
@@ -219,13 +251,20 @@ class NewCreditActivitiesTests(unittest.TestCase):
                 return 200, {"code": 0, "data": {"balance": 5}}
             return 404, {}
 
-        with patch.object(signin, "get", side_effect=fake_get), \
-                patch.object(signin, "post", return_value=(404, {})):
-            code, out = signin.run_growth({}, "https://copilot.tencent.com")
+        for optional_http in (401, 403, 404):
+            with (
+                self.subTest(http=optional_http),
+                patch.object(signin, "get", side_effect=fake_get),
+                patch.object(signin, "post", return_value=(404, {})),
+            ):
+                code, out = signin.run_growth({}, "https://copilot.tencent.com")
+                if optional_http == 401:
+                    self.assertEqual((code, out["result"]), (1, "AUTH_REJECTED"))
+                else:
+                    self.assertEqual((code, out["streak_days"]), (0, 2))
+                    self.assertTrue(out["idle"])
+                    self.assertEqual(out["credits_gained"], 0)
 
-        self.assertEqual(code, 0)
-        self.assertTrue(out["idle"])
-        self.assertEqual(out["credits_gained"], 0)
 
 
 if __name__ == "__main__":
