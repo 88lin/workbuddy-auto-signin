@@ -52,11 +52,15 @@ class MakeupTests(unittest.TestCase):
         self.addCleanup(self.post_patch.stop)
 
     def get(self, url, headers):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.gets.append(path)
         return copy.deepcopy(self.responses[path])
 
     def post(self, url, headers, payload=None, **kwargs):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.writes.append((path, payload))
         self.assertEqual(path, "/makeup-cards/use")
@@ -288,6 +292,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         self.addCleanup(post_patch.stop)
 
     def get(self, url, headers):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.events.append(("GET", path))
         if path == "/buddy/travel/status":
@@ -299,6 +305,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         if path == "/buddy/travel/config":
             return response({"locations": [{"id": 1, "name": "咖啡馆", "duration_hours": 1}]})
         if path == "/tasks":
+            if isinstance(headers, dict) and headers.get("X-Client-Platform") == "miniprogram":
+                return response({"tasks": []})
             return response({"tasks": [{"task_code": "first_buddy", "title": "首只 Buddy",
                                          "accept_status": "completed"}] if self.task_pending else []})
         if path == "/streak":
@@ -314,6 +322,8 @@ class BuddyLifecycleTests(unittest.TestCase):
         self.fail("Unexpected GET: " + path)
 
     def post(self, url, headers, payload=None, **kwargs):
+        if "/v2/activity/growth" not in url:
+            return 404, {}
         path = url.split("/v2/activity/growth", 1)[1]
         self.events.append(("POST", path))
         if path == "/buddy/travel/claim":
