@@ -6,6 +6,8 @@
 
 **每天自动领取 WorkBuddy 签到积分 + Qoder CN 每日 100 Credits 的小脚本**
 
+[项目官网 · 安装指南](https://88lin.github.io/workbuddy-auto-signin/)
+
 [![版本](https://img.shields.io/github/v/release/88lin/workbuddy-auto-signin?style=flat&logo=github&logoColor=white&label=%E7%89%88%E6%9C%AC&color=1F6FEB)](https://github.com/88lin/workbuddy-auto-signin/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-8B5CF6?style=flat&logo=opensourceinitiative&logoColor=white)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-F43F5E?style=flat&logo=windows&logoColor=white)]()

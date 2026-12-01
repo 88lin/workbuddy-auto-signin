@@ -1,0 +1,14 @@
+# WorkBuddy 自动签到脚本（workbuddy-auto-signin）
+
+> 88lin 维护的非官方 MIT 开源 Python 项目。WorkBuddy 脚本使用本机登录态，领取签到积分和符合条件的成长中心奖励，支持多账号轮转。
+
+Windows 和 macOS 支持每天本地时间 00:05 定时运行及每 4 小时轮询，系统定时不消耗 AI Token。Linux 在登录 CodeBuddy CLI 后可手动运行或使用 cron。
+
+仓库还提供独立的 Qoder CN 每日 100 Credits 脚本。活动面向试用期、个人付费订阅或持有有效会员卡的用户，资格以官方活动规则为准。
+
+## 项目资料
+
+- [项目官网](https://88lin.github.io/workbuddy-auto-signin/): 功能、平台支持和常见问题。
+- [安装与定时](https://88lin.github.io/workbuddy-auto-signin/#install): Windows 任务计划程序与 macOS launchd 安装步骤。
+- [GitHub 源码与 README](https://github.com/88lin/workbuddy-auto-signin): 完整的使用文档、版本和问题反馈。
+- [Qoder CN 官方活动规则](https://docs.qoder.cn/events/100credits): 每日 Credits 的领取资格、时间与有效期。
