@@ -4,11 +4,13 @@
 
 Windows 和 macOS 支持每天本地时间 00:05 定时运行及每 4 小时轮询，系统定时不消耗 AI Token。Linux 在登录 CodeBuddy CLI 后可手动运行或使用 cron。
 
-仓库还提供独立的 Qoder CN 每日 100 Credits 脚本。活动面向试用期、个人付费订阅或持有有效会员卡的用户，资格以官方活动规则为准。
+仓库还提供独立的 Qoder 每日 100 Credits 脚本。Windows 支持 Qoder CN 和国际版，国际版使用 `install-qoder-windows.ps1 -International` 安装。macOS 支持 Qoder CN。活动资格以各版官方规则为准。
 
 ## 项目资料
 
 - [项目官网](https://88lin.github.io/workbuddy-auto-signin/): 功能、平台支持和常见问题。
 - [安装与定时](https://88lin.github.io/workbuddy-auto-signin/#install): Windows 任务计划程序与 macOS launchd 安装步骤。
+- [Qoder 安装与定时](https://88lin.github.io/workbuddy-auto-signin/#qoder)
 - [GitHub 源码与 README](https://github.com/88lin/workbuddy-auto-signin): 完整的使用文档、版本和问题反馈。
 - [Qoder CN 官方活动规则](https://docs.qoder.cn/events/100credits): 每日 Credits 的领取资格、时间与有效期。
+- [Qoder 国际版官方活动规则](https://docs.qoder.com/events/100credits)

@@ -30,7 +30,7 @@ def current_user_identity(shell):
 
 
 HARNESS = r'''
-param($Installer, $TracePath, $Scenario)
+param($Installer, $TracePath, $Scenario, [switch]$International)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Import-Module Microsoft.PowerShell.Management
@@ -110,7 +110,10 @@ $fake = New-Module -ArgumentList $TracePath, $Scenario, (Split-Path $Installer) 
         Register-ScheduledTask, Get-ScheduledTask, Get-ScheduledTaskInfo
 }
 Import-Module $fake -Force
-& $Installer
+$installerOptions = @{}
+if ($International) { $installerOptions.International = $true }
+if ($Scenario -eq 'invalid-edition') { $installerOptions.Internatonal = $true }
+& $Installer @installerOptions
 exit $LASTEXITCODE
 '''
 
@@ -123,7 +126,8 @@ def expected_times():
 
 @unittest.skipUnless(SHELLS, "Windows PowerShell is required for installer tests")
 class QoderWindowsInstallerTests(unittest.TestCase):
-    def run_installer(self, shell, scenario, prefix="qoder installer 空格 ", neutral_cwd=False):
+    def run_installer(self, shell, scenario, prefix="qoder installer 空格 ",
+                      neutral_cwd=False, international=False):
         with tempfile.TemporaryDirectory(prefix=prefix) as temp:
             root = Path(temp)
             installer = root / "install-qoder-windows.ps1"
@@ -140,7 +144,8 @@ class QoderWindowsInstallerTests(unittest.TestCase):
             result = subprocess.run(
                 [shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-File", str(harness), "-Installer", str(installer),
-                 "-TracePath", str(trace), "-Scenario", scenario],
+                 "-TracePath", str(trace), "-Scenario", scenario]
+                + (["-International"] if international else []),
                 cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
             events = [json.loads(line) for line in
                       trace.read_text(encoding="utf-8-sig").splitlines()] \
@@ -175,6 +180,22 @@ class QoderWindowsInstallerTests(unittest.TestCase):
                                  '^".*qoder_signin[.]py" silent$')
                 self.assertEqual([t["At"] for t in value["triggers"]], expected_times())
                 self.assertTrue(all(e["value"] == "\\" for e in events[1:]))
+
+    def test_international_switch_persists_in_scheduled_action(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(shell, "success", international=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(events[0]["name"], TASK)
+                self.assertTrue(events[0]["value"]["action"]["Arguments"].endswith(
+                    'qoder_signin.py" silent --international'))
+
+    def test_misspelled_edition_switch_does_not_register_default_edition(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(shell, "invalid-edition")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(events, [])
 
     def test_bracketed_install_directory_resolves_literal_paths(self):
         # A neutral cwd is required: when $PSScriptRoot lookup breaks, the installer

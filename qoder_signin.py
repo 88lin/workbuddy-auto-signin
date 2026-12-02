@@ -1,4 +1,4 @@
-"""Qoder CN 每日 100 Credits 自动领取脚本。
+"""Qoder 每日 100 Credits 自动领取脚本。
 
 作者：88lin
 仓库：https://github.com/88lin/workbuddy-auto-signin
@@ -7,7 +7,8 @@
 Qoder CN 符合活动资格的个人账号每天可领取 100 通用 Credits。自 2026 年
 11 月 19 日 10:00（UTC+8）起，仅试用期、个人付费订阅及有效会员卡用户可领，
 免费体验版不再开放；此前已领取的奖励保留原有 30 天有效期。活动按 UTC+8 每天
-10:00 刷新，没有补领。本脚本只读取本机 Qoder CN 桌面端的登录态，零内置密钥：
+10:00 刷新，没有补领。Windows 上可用 --international 选择 Qoder 国际版。
+本脚本只读取本机对应版本桌面端的登录态，零内置密钥：
 
   GET  {base}/sash/api/v1/me/campaigns
   POST {base}/sash/api/v1/me/campaigns/{campaignId}/claim      （幂等）
@@ -24,6 +25,7 @@ Windows 上凭据由 DPAPI + AES-256-GCM 保护，macOS 上由钥匙串 + AES-12
   python qoder_signin.py doctor    # 离线检查登录态与设备组件，不联网
   python qoder_signin.py auto --dry-run   # 只报告会领到什么
   python qoder_signin.py auto --once      # 不做网络重试
+  python qoder_signin.py auto --international  # Windows 国际版
 
 退出码：0 已领/今日已领/无活动；1 失败；2 没有登录态或参数错误。
 """
@@ -48,7 +50,9 @@ VERSION = "1.0.0"
 # 活动固定按 UTC+8 刷新，与运行机器的本地时区无关。
 TZ_CN = timezone(timedelta(hours=8))
 DEFAULT_BASE_URL = "https://openapi.qoder.com.cn"
+INTERNATIONAL_BASE_URL = "https://openapi.qoder.sh"
 AUTH_DIR_GLOB = "com.qodercn.app*"
+INTERNATIONAL_AUTH_DIR_GLOB = "com.qoder.app*"
 AUTH_FILE = "auth.v1.dat"
 LOCAL_STATE_FILE = "Local State"
 
@@ -83,8 +87,8 @@ FAILURE_RESULTS = (
     "AUTH_REJECTED", "FORBIDDEN", "PENDING",
 )
 QUIET_RESULTS = ("ALREADY", "INACTIVE")
-ELIGIBILITY_HINT = ("请核对活动资格及账号权限；每日 100 Credits 适用于试用期、"
-                    "个人付费订阅及有效会员卡用户，免费体验版不适用")
+ELIGIBILITY_HINT = ("请核对活动资格及账号权限；每日 100 Credits 适用于试用期及个人付费订阅用户，"
+                    "Qoder CN 也支持有效会员卡用户")
 
 
 class QoderAuthError(Exception):
@@ -189,13 +193,14 @@ def _decrypt_gcm(key, nonce, blob):
         raise AuthFormatError("AES-GCM 认证失败（%s）" % type(exc).__name__)
 
 
-def find_auth_dirs():
-    override = os.environ.get("QODER_AUTH_DIR")
+def find_auth_dirs(international=False):
+    override = None if international else os.environ.get("QODER_AUTH_DIR")
     if override:
         return [Path(override).expanduser()]
     appdata = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    pattern = INTERNATIONAL_AUTH_DIR_GLOB if international else AUTH_DIR_GLOB
     try:
-        roots = sorted(glob.glob(str(appdata / AUTH_DIR_GLOB)),
+        roots = sorted(glob.glob(str(appdata / pattern)),
                        key=os.path.getmtime, reverse=True)
     except OSError:
         roots = []
@@ -462,25 +467,25 @@ def _load_session_mac():
                           % "；".join(errors), looked_in)
 
 
-def load_session():
-    if sys.platform == "darwin":
+def load_session(international=False):
+    if sys.platform == "darwin" and not international:
         return _load_session_mac()
     if not IS_WINDOWS:
+        if international:
+            raise NoAuthError("Qoder 国际版自动读取登录态目前仅支持 Windows")
         raise NoAuthError("自动读取 Qoder CN 登录态支持 Windows 与 macOS；"
                           "其他平台请设置 QODER_TOKEN")
-    return _load_session_windows()
+    return _load_session_windows(international)
 
 
-def _load_session_windows():
-    dirs = find_auth_dirs()
+def _load_session_windows(international=False):
+    dirs = find_auth_dirs(international)
     looked_in = [str(d) for d in dirs]
+    product = "Qoder 国际版" if international else "Qoder CN"
     if not dirs:
-        # 注意：消息里的 %APPDATA% 必须写成 %%APPDATA%%——这行只在没找到
-        # 登录态目录时执行，% 格式化运算符会把单个 %A 当格式字符直接抛
-        # ValueError，把干净的 NO_AUTH 变成“脚本运行异常”。装了桌面端的
-        # 机器走不到这行，所以这个 bug 在正常环境不会暴露。
-        raise NoAuthError("没找到 %%APPDATA%%\\%s，请先安装并登录 Qoder CN 桌面端"
-                          % AUTH_DIR_GLOB, looked_in)
+        pattern = INTERNATIONAL_AUTH_DIR_GLOB if international else AUTH_DIR_GLOB
+        raise NoAuthError(f"没找到 %APPDATA%\\{pattern}，请先安装并登录 {product} 桌面端",
+                          looked_in)
 
     errors = []
     saw_auth_file = False
@@ -502,9 +507,9 @@ def _load_session_windows():
 
     detail = "；".join(errors)
     if saw_auth_file:
-        raise AuthFormatError("Qoder CN 登录态读取失败（%s），请重新登录桌面端后重试" % detail,
+        raise AuthFormatError(f"{product} 登录态读取失败（{detail}），请重新登录桌面端后重试",
                               looked_in)
-    raise NoAuthError("Qoder CN 桌面端尚未登录（%s）" % detail, looked_in)
+    raise NoAuthError(f"{product} 桌面端尚未登录（{detail}）", looked_in)
 
 
 def _parse_iso(value):
@@ -609,22 +614,19 @@ def _running_roots():
     return roots
 
 
-def _umid_candidates():
-    override = os.environ.get("QODER_UMID_EXE")
+def _umid_candidates(international=False):
+    override = None if international else os.environ.get("QODER_UMID_EXE")
     if override:
         return [Path(override).expanduser()]
     local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
     prog = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
     prog86 = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"))
-    roots = [
-        local / "Programs" / "Qoder CN",
-        prog / "Qoder CN",
-        prog86 / "Qoder CN",
-        local / "Programs" / "Qoder",
-        prog / "Qoder",
-        prog86 / "Qoder",
-    ]
-    roots += _registry_roots() + _running_roots()
+    products = ("Qoder",) if international else ("Qoder CN", "Qoder")
+    roots = [base / product for product in products for base in (local / "Programs", prog, prog86)]
+    discovered = _registry_roots() + _running_roots()
+    if international:
+        discovered = [root for root in discovered if (root / "Qoder.exe").is_file()]
+    roots += discovered
     seen, uniq = set(), []
     for root in roots:
         key = str(root).lower()
@@ -634,9 +636,9 @@ def _umid_candidates():
     return [root.joinpath(*UMID_REL_PATH) for root in uniq]
 
 
-def _machine_id(auth_dir):
+def _machine_id(auth_dir, international=False):
     candidates = [Path(auth_dir)] if auth_dir else []
-    candidates += [d for d in find_auth_dirs() if d not in candidates]
+    candidates += [d for d in find_auth_dirs(international) if d not in candidates]
     for root in candidates:
         try:
             value = (root / "auth.machine-id").read_text(encoding="utf-8").strip()
@@ -668,10 +670,11 @@ def _run_umid(exe):
     return {}
 
 
-def risk_headers(auth_dir=None):
+def risk_headers(auth_dir=None, international=False):
     global _risk_cache, _risk_cache_root
     now = time.time()
-    if _risk_cache_root == auth_dir and now - _risk_cache[0] < 1800:
+    cache_root = (auth_dir, international)
+    if _risk_cache_root == cache_root and now - _risk_cache[0] < 1800:
         return dict(_risk_cache[1])
 
     headers = {}
@@ -682,7 +685,7 @@ def risk_headers(auth_dir=None):
         headers["Cosy-MachineOS"] = "%s_windows" % arch
         headers["Cosy-MachineHostname"] = socket.gethostname()
 
-    exe = next((p for p in _umid_candidates() if p.is_file()), None)
+    exe = next((p for p in _umid_candidates(international) if p.is_file()), None)
     if exe:
         try:
             manifest = json.loads((exe.parent.parent / "build-manifest.json")
@@ -699,12 +702,12 @@ def risk_headers(auth_dir=None):
             if identity.get(src):
                 headers[dst] = str(identity[src])
 
-    mid = _machine_id(auth_dir)
+    mid = _machine_id(auth_dir, international)
     if mid:
         headers["Cosy-MachineId"] = mid
 
     _risk_cache = (now, dict(headers))
-    _risk_cache_root = auth_dir
+    _risk_cache_root = cache_root
     return headers
 
 
@@ -825,9 +828,22 @@ def _is_active(campaign, now):
     return True
 
 
-def select_campaigns(payload, now):
+def _is_daily_credits(campaign):
+    benefit = campaign.get("benefit")
+    start, end = campaign.get("startAt"), campaign.get("endAt")
+    day = 24 * 3600
+    # shortcut: 按 100 Credits 和 10:00（UTC+8）的日窗口识别，服务端提供活动类型后改用该字段。
+    return (isinstance(benefit, dict) and benefit.get("kind") == "CREDITS"
+            and _amount(campaign) == 100
+            and isinstance(start, (int, float)) and isinstance(end, (int, float))
+            and start % day == 2 * 3600 and day - 60 <= end - start <= day)
+
+
+def select_campaigns(payload, now, daily_only=False):
     """把活动列表分成：可领取 / 本窗口已领 / 其它发币活动。"""
     benefit = [c for c in _campaigns(payload) if c.get("actionType") == "CLAIM_BENEFIT"]
+    if daily_only:
+        benefit = [c for c in benefit if _is_daily_credits(c)]
     active = [c for c in benefit if _is_active(c, now)]
     todo = [c for c in active if c.get("claimStatus") == "CLAIMABLE"]
     claimed = [c for c in active if c.get("claimStatus") == "CLAIMED"]
@@ -867,7 +883,7 @@ def _claim_all(api, campaigns, retry):
         last_http = code
         if code == 401:
             return _result("AUTH_REJECTED",
-                           "领取时登录态被拒绝（HTTP 401），请打开 Qoder CN 桌面端重新登录",
+                           "领取时登录态被拒绝（HTTP 401），请打开对应版本的 Qoder 桌面端重新登录",
                            http=code, campaign=key)
         if code == 403:
             return _result("FORBIDDEN",
@@ -904,11 +920,11 @@ def _claim_all(api, campaigns, retry):
                    campaign=", ".join(keys) or None, credits=total)
 
 
-def claim_once(api, retry=True, dry_run=False):
+def claim_once(api, retry=True, dry_run=False, daily_only=False):
     code, payload, err = api.campaigns(retry=retry)
     if code == 401:
         return _result("AUTH_REJECTED",
-                       "登录态被服务端拒绝（HTTP 401），请打开 Qoder CN 桌面端重新登录",
+                       "登录态被服务端拒绝（HTTP 401），请打开对应版本的 Qoder 桌面端重新登录",
                        http=code)
     if code == 403:
         return _result("FORBIDDEN", "查询被服务端拒绝（HTTP 403），" + ELIGIBILITY_HINT,
@@ -919,7 +935,7 @@ def claim_once(api, retry=True, dry_run=False):
         return _result("ERROR", "查询活动失败：HTTP %s %s" % (code, _short(payload)),
                        http=code)
 
-    picked = select_campaigns(payload, time.time())
+    picked = select_campaigns(payload, time.time(), daily_only=daily_only)
     todo, claimed = picked["todo"], picked["claimed"]
     if todo:
         amount = _sum(_amount(c) for c in todo)
@@ -993,11 +1009,11 @@ def emit(out, action, quiet=False):
         pass
 
 
-def _resolve_token():
-    token = (os.environ.get("QODER_TOKEN") or "").strip()
+def _resolve_token(international=False):
+    token = "" if international else (os.environ.get("QODER_TOKEN") or "").strip()
     if token:
         return token, {"source": "env", "expiresAt": None, "_auth_dir": None}
-    sess = load_session()
+    sess = load_session(international)
     token = sess.get("token")
     _sensitive_values.add(token)
     return token, sess
@@ -1013,8 +1029,8 @@ def _auth_failure(exc, action):
     return 1
 
 
-def run_doctor():
-    token = (os.environ.get("QODER_TOKEN") or "").strip()
+def run_doctor(international=False):
+    token = "" if international else (os.environ.get("QODER_TOKEN") or "").strip()
     out = {"result": "OK", "version": VERSION, "platform": sys.platform,
            "token_source": "env" if token else "desktop", "needs_attention": False}
     if token:
@@ -1023,7 +1039,7 @@ def run_doctor():
         return out
 
     try:
-        sess = load_session()
+        sess = load_session(international)
     except NoAuthError as exc:
         out.update(_result("NO_AUTH", str(exc), looked_in=exc.looked_in or None))
         return out
@@ -1039,14 +1055,14 @@ def run_doctor():
         "token_expires_at": sess.get("expiresAt"),
         "decrypted": True,
     })
-    exe = next((p for p in _umid_candidates() if p.is_file()), None)
+    exe = next((p for p in _umid_candidates(international) if p.is_file()), None)
     out["device_component"] = str(exe) if exe else None
-    out["device_identity"] = bool(risk_headers(sess.get("_auth_dir"))
+    out["device_identity"] = bool(risk_headers(sess.get("_auth_dir"), international)
                                   .get("Cosy-MachineToken"))
 
     if _token_expired(sess):
         out.update(_result("AUTH_REJECTED",
-                           "登录态已于 %s 过期，请打开 Qoder CN 桌面端重新登录"
+                           "登录态已于 %s 过期，请打开对应版本的 Qoder 桌面端重新登录"
                            % sess.get("expiresAt")))
         return out
 
@@ -1063,7 +1079,7 @@ def run_status(api):
     code, payload, err = api.campaigns(retry=True)
     if code == 401:
         return _result("AUTH_REJECTED",
-                       "登录态被服务端拒绝（HTTP 401），请打开 Qoder CN 桌面端重新登录",
+                       "登录态被服务端拒绝（HTTP 401），请打开对应版本的 Qoder 桌面端重新登录",
                        http=code), 1
     if code == 403:
         return _result("FORBIDDEN", "查询被服务端拒绝（HTTP 403），" + ELIGIBILITY_HINT,
@@ -1091,40 +1107,41 @@ def run_status(api):
     return out, 0
 
 
-def run(action, dry_run=False, once=False, base_url=None):
+def run(action, dry_run=False, once=False, base_url=None, international=False):
     if action not in ("auto", "silent", "status", "doctor"):
         out = _result("ERROR", "未知命令：%s（可用：auto / silent / status / doctor）" % action)
         emit(out, action)
         return 2
 
     if action == "doctor":
-        out = run_doctor()
+        out = run_doctor(international)
         emit(out, action)
         if out.get("result") == "OK":
             return 0
         return 2 if out.get("result") == "NO_AUTH" else 1
 
     try:
-        token, sess = _resolve_token()
+        token, sess = _resolve_token(international)
     except QoderAuthError as exc:
         return _auth_failure(exc, action)
 
     if _token_expired(sess):
         out = _result("AUTH_REJECTED",
-                      "登录态已于 %s 过期，请打开 Qoder CN 桌面端重新登录"
+                      "登录态已于 %s 过期，请打开对应版本的 Qoder 桌面端重新登录"
                       % sess.get("expiresAt"), token_expires_at=sess.get("expiresAt"))
         emit(out, action)
         return 1
 
-    api = Api(token, base_url or os.environ.get("QODER_BASE_URL") or DEFAULT_BASE_URL,
-              risk_headers(sess.get("_auth_dir")))
+    endpoint = (INTERNATIONAL_BASE_URL if international
+                else os.environ.get("QODER_BASE_URL") or DEFAULT_BASE_URL)
+    api = Api(token, base_url or endpoint, risk_headers(sess.get("_auth_dir"), international))
 
     if action == "status":
         out, code = run_status(api)
         emit(out, action)
         return code
 
-    out = claim_once(api, retry=not once, dry_run=dry_run)
+    out = claim_once(api, retry=not once, dry_run=dry_run, daily_only=international)
     if sess.get("expiresAt"):
         out["token_expires_at"] = sess.get("expiresAt")
     quiet = out.get("result") in QUIET_RESULTS and not out.get("needs_attention")
@@ -1136,10 +1153,14 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     dry_run = "--dry-run" in argv
     once = "--once" in argv
-    argv = [a for a in argv if a not in ("--dry-run", "--once")]
+    international = "--international" in argv
+    argv = [a for a in argv if a not in ("--dry-run", "--once", "--international")]
     action = argv[0] if argv else "auto"
+    if len(argv) > 1:
+        emit(_result("ERROR", "参数无效。可用选项为 --international、--dry-run、--once。"), action)
+        return 2
     try:
-        return run(action, dry_run=dry_run, once=once)
+        return run(action, dry_run=dry_run, once=once, international=international)
     except KeyboardInterrupt:
         return 130
     except Exception as exc:

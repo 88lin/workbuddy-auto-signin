@@ -51,7 +51,7 @@ seen = {name: os.environ.get(name) for name in ("QODER_EXE", "QODER_AUTH_DIR")}
 seen["has_env_token"] = bool(os.environ.get("QODER_TOKEN"))
 Path(__file__).with_name("doctor-env.json").write_text(json.dumps(seen), encoding="utf-8")
 
-def desktop_session():
+def desktop_session(international=False):
     exe = Path(os.environ["QODER_EXE"]).expanduser()
     auth = Path(os.environ["QODER_AUTH_DIR"]).expanduser()
     if not exe.is_file() or not (auth / "auth.v1.dat").is_file():
@@ -61,8 +61,8 @@ def desktop_session():
 
 # 保留真实 doctor 的 token 优先级，只替换本机凭据与设备访问。
 qoder.load_session = desktop_session
-qoder._umid_candidates = lambda: []
-qoder.risk_headers = lambda auth_dir: {}
+qoder._umid_candidates = lambda international=False: []
+qoder.risk_headers = lambda auth_dir, international=False: {}
 raise SystemExit(qoder.main())
 """
 

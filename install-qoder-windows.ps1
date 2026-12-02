@@ -1,22 +1,29 @@
-﻿# install-qoder-windows.ps1 — Qoder CN 每日 100 Credits 一键安装（Windows）
+﻿# install-qoder-windows.ps1 — Qoder 每日 100 Credits 一键安装（Windows）
 #
 # 作者：88lin
 # 仓库：https://github.com/88lin/workbuddy-auto-signin
 # 协议：MIT
 #
-# Qoder CN 试用期、个人付费订阅及有效会员卡用户每天可领取 100 通用 Credits。
+# 试用期及个人付费订阅用户每天可领取 100 通用 Credits。Qoder CN 也支持有效会员卡。
 # 免费体验版自 2026 年 11 月 19 日 10:00（UTC+8）起不再开放。本脚本只注册一个
 # 独立的计划任务，不碰 WorkBuddy 的两个任务；登录态由 qoder_signin.py 自动读取。
 #
 # 用法：在本仓库目录下，用 PowerShell 运行
 #     powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1
+# Qoder 国际版在命令末尾加 -International。
 #
 # 会创建定时任务：
 #   QoderDailyCredits   每天 10:05（UTC+8）起，另设 4 个补跑点，共 5 次
 #
 # 零 Token、无窗口、错过开机自动补跑；已领过时只查询、不重复领取。
 
+[CmdletBinding(PositionalBinding = $false)]
+param([switch]$International)
+
 $ErrorActionPreference = "Stop"
+$productName = if ($International) { "Qoder 国际版" } else { "Qoder CN" }
+$editionFlag = if ($International) { " --international" } else { "" }
+$eligibility = if ($International) { "Pro 试用期或个人付费订阅" } else { "试用期、个人付费订阅或有效会员卡" }
 
 # ====== 一般不用改；自动探测失败时手动填这两个 ======
 $ManualPythonw = ""   # 例如 C:\Python313\pythonw.exe
@@ -61,9 +68,9 @@ function Find-Pythonw {
 }
 
 Write-Host ""
-Write-Host "Qoder CN 每日 Credits · 一键安装" -ForegroundColor Cyan
+Write-Host "$productName 每日 Credits · 一键安装" -ForegroundColor Cyan
 Write-Host ("-" * 46) -ForegroundColor DarkGray
-Write-Host "活动资格：试用期、个人付费订阅或有效会员卡；免费体验版不可领取。" -ForegroundColor Yellow
+Write-Host "活动面向 ${eligibility}用户，免费体验版不可领取。" -ForegroundColor Yellow
 Write-Host "请先在官方客户端确认活动入口；本安装器不校验领取资格。" -ForegroundColor DarkGray
 
 # --- 1. 定位 pythonw.exe ---
@@ -129,14 +136,14 @@ try {
         $triggers += New-ScheduledTaskTrigger -Daily -At $t -ErrorAction Stop
     }
 
-    $action = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$signin`" silent" -ErrorAction Stop
+    $action = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$signin`" silent$editionFlag" -ErrorAction Stop
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -Hidden `
         -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -ErrorAction Stop
 
     Register-ScheduledTask -TaskName $taskName -TaskPath "\" `
         -Action $action -Trigger $triggers -Settings $settings -Principal $principal `
-        -Description "Qoder CN daily 100 Credits claim (silent, zero token)" `
+        -Description "$productName daily 100 Credits claim (silent, zero token)" `
         -Force -ErrorAction Stop | Out-Null
 
     # 回读任务和运行信息都成功后才宣布完成；同名旧任务不能掩盖注册失败。
@@ -167,7 +174,7 @@ Write-Host ""
 Write-Host "定时任务已就位：" -ForegroundColor Green
 Write-Host ""
 Write-Host "  $taskName  $state" -ForegroundColor Green
-Write-Host "  每天 $($times -join '、')  领取 Qoder CN 100 Credits（静默）"
+Write-Host "  每天 $($times -join '、')  领取 $productName 100 Credits（静默）"
 Write-Host "  下次运行 $nextRun" -ForegroundColor DarkGray
 Write-Host ""
 $logFile = Join-Path (Split-Path -LiteralPath $signin) "qoder_signin.log"
@@ -175,7 +182,7 @@ Write-Host "日志：$logFile" -ForegroundColor Cyan
 Write-Host "任务只在真领到、活动异常或出错时写日志；平常「已领过」不落盘。" -ForegroundColor DarkGray
 Write-Host ""
 Write-Host "装完建议先手动自检（不领取）：" -ForegroundColor DarkGray
-Write-Host "  python `"$signin`" doctor"
+Write-Host "  python `"$signin`" doctor$editionFlag"
 Write-Host ""
 Write-Host "卸载：" -ForegroundColor DarkGray
 Write-Host "  Unregister-ScheduledTask -TaskName `"$taskName`" -Confirm:`$false" -ForegroundColor DarkGray

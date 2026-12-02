@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WorkBuddy 自动签到脚本｜积分领取、成长中心与定时安装</title>
-<meta name="description" content="workbuddy-auto-signin 是 MIT 开源的 WorkBuddy 自动签到脚本，用于领取签到积分和成长中心奖励。查看 Windows、macOS 定时安装和 Linux 运行方法，以及 Qoder CN 每日 100 Credits 的领取条件。">
+<meta name="description" content="workbuddy-auto-signin 是 MIT 开源的 WorkBuddy 自动签到脚本，用于领取签到积分和成长中心奖励。查看 Windows、macOS 定时安装和 Linux 运行方法，以及 Qoder CN 和国际版每日 100 Credits 的领取条件。">
 <link rel="canonical" href="https://88lin.github.io/workbuddy-auto-signin/">
 <meta property="og:title" content="WorkBuddy 自动签到脚本｜积分领取、成长中心与定时安装">
 <meta property="og:description" content="MIT 开源的 WorkBuddy 自动签到脚本，支持签到积分、成长中心和多账号轮转。查看 Windows、macOS 定时安装和 Linux 运行方法。">
@@ -24,7 +24,7 @@
   "@type": "SoftwareSourceCode",
   "name": "workbuddy-auto-signin",
   "alternateName": "WorkBuddy 自动签到脚本",
-  "description": "MIT 开源的非官方 Python 脚本，用于领取 WorkBuddy 签到积分和成长中心奖励，支持多账号轮转。仓库另含独立的 Qoder CN 每日 Credits 领取脚本。",
+  "description": "MIT 开源的非官方 Python 脚本，用于领取 WorkBuddy 签到积分和成长中心奖励，支持多账号轮转。仓库还提供独立的 Qoder 每日 Credits 领取脚本，Windows 支持 Qoder CN 和国际版。",
   "url": "https://88lin.github.io/workbuddy-auto-signin/",
   "codeRepository": "https://github.com/88lin/workbuddy-auto-signin",
   "programmingLanguage": "Python",
@@ -1054,11 +1054,12 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/workbuddy-auto-signin.pl
       <div class="g-strong">
         <div class="g-strong__n">+100<u>CREDITS · 每天</u></div>
         <div>
-          <h2>Qoder CN 每日 <span class="nw">100 Credits</span></h2>
-          <p>仓库中的 qoder_signin.py 为符合资格的 Qoder CN 个人账号自动领取每日 100 通用 Credits。它可以独立安装和运行。</p>
-          <div class="g-strong__cond"><span>试用期内</span><span>个人付费订阅</span><span>有效会员卡</span></div>
+          <h2>Qoder 每日 <span class="nw">100 Credits</span></h2>
+          <p>qoder_signin.py 为符合资格的个人账号自动领取每日 100 通用 Credits。Qoder CN 支持 Windows 和 macOS，国际版支持 Windows。</p>
+          <div class="g-strong__cond"><span>试用期内</span><span>个人付费订阅</span><span>Qoder CN 有效会员卡</span></div>
           <p class="g-strong__note">免费体验版自 2026-11-19 10:00（UTC+8）起停止发放；团队版与企业订阅不适用。每日 10:00（UTC+8）刷新，错过当天窗口无法补领。</p>
           <a class="g-link" href="https://docs.qoder.cn/events/100credits">Qoder CN 官方活动规则</a>
+          <a class="g-link" href="https://docs.qoder.com/events/100credits">Qoder 国际版官方活动规则</a>
         </div>
       </div>
       <details class="fold">
@@ -1067,14 +1068,19 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/workbuddy-auto-signin.pl
           <h4>活动规则</h4>
           <ul>
             <li>每天 10:00（UTC+8）刷新，每个窗口可领 100 Credits，领取后 30 天有效</li>
-            <li>适用试用期、个人付费订阅、有效会员卡用户；团队版与企业订阅不适用</li>
+            <li>Qoder CN 面向试用期、个人付费订阅或有效会员卡用户。国际版面向 Pro 试用期和 Lite、Pro、Pro+、Ultra 个人付费订阅用户。</li>
             <li>没有补领，错过当天窗口就没了；领取接口幂等，重复调用不会多发</li>
             <li>调整前已领取的 Credits 不会被收回，在原有 30 天有效期内继续可用</li>
           </ul>
           <h4>Windows 一键安装</h4>
-          <pre>powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1</pre>
-          <p>只创建一个 <b>QoderDailyCredits</b> 任务，不碰 WorkBuddy 那两个：每天 10:05 起，另加 11:05 / 15:05 / 19:05 / 23:05，静默写 qoder_signin.log。五次触发是为了兜住「10:05 活动还没下发」和「刚开机网络没就绪」。</p>
-          <h4>macOS 一键安装</h4>
+          <p>先在桌面客户端登录对应版本的账号，再运行对应的安装命令。</p>
+          <pre># Qoder CN
+powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1
+
+# Qoder 国际版
+powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1 -International</pre>
+          <p>两个版本共用 <b>QoderDailyCredits</b>，再次安装会切换至所选版本。任务每天从北京时间 10:05 开始，另在 11:05、15:05、19:05、23:05 补跑，静默写 qoder_signin.log。</p>
+          <h4>macOS 一键安装（Qoder CN）</h4>
           <pre>bash install-qoder-macos.sh</pre>
           <p>只创建一个 launchd 任务 qoder-daily-credits，同样五个时间点，日志写在 ~/Library/Logs/QoderDailyCredits/out.log。安装脚本会先跑 doctor 自检，通过后才注册；首次读取登录态时系统可能弹钥匙串授权，选「始终允许」。</p>
           <h4>手动运行与日志</h4>
@@ -1082,8 +1088,10 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/workbuddy-auto-signin.pl
 python qoder_signin.py status          # 只查活动列表，不领取
 python qoder_signin.py auto --dry-run  # 只报告会领到什么
 python qoder_signin.py auto            # 真的领取，幂等</pre>
+          <p>Windows 国际版在上述命令末尾加 <code>--international</code>，例如 <code>python qoder_signin.py status --international</code>。</p>
           <p>默认只在真领到、活动异常或出错时落盘，空跑不写；设 QODER_SIGNIN_LOG_EMPTY=1 可记录每轮。脚本不会自动续期 refresh token，登录态过期就打开一次桌面端。</p>
           <h4>配置</h4>
+          <p>登录态、服务地址和设备组件的环境变量覆盖项适用于 Qoder CN。日志设置适用于两版。</p>
           <ul>
             <li>QODER_AUTH_DIR：指定 Qoder CN 数据目录</li>
             <li>QODER_TOKEN：手动提供 access token，Linux 或调试用</li>
@@ -1223,8 +1231,8 @@ bash uninstall-qoder-macos.sh</pre>
             <p>在 Linux 上先登录 CodeBuddy CLI，安装 Python 3 后即可手动运行 WorkBuddy 签到脚本，也可以用 cron 定时。网页中的系统级安装步骤适用于 Windows 和 macOS。</p>
           </details>
           <details>
-            <summary><span><b>哪些账号能领取 Qoder CN 每日 100 Credits？</b><i>试用期、个人付费订阅或有效会员卡。</i></span></summary>
-            <p>Qoder CN 每日 100 Credits 面向试用期、个人付费订阅或持有有效会员卡的用户。免费体验版自 2026-11-19 10:00（UTC+8）起不再开放，以官方活动规则为准。</p>
+            <summary><span><b>哪些账号能领取 Qoder 每日 100 Credits？</b><i>两版均支持符合活动资格的个人订阅。</i></span></summary>
+            <p>Qoder CN 支持试用期、个人付费订阅和有效会员卡。国际版支持 Pro 试用期和 Lite、Pro、Pro+、Ultra 个人付费订阅。免费体验版自 2026-11-19 10:00（UTC+8）起停止发放。</p>
           </details>
           <details>
             <summary><span><b>这是官方工具吗？</b><i>非官方项目，与腾讯无隶属关系。</i></span></summary>

@@ -4,7 +4,7 @@
 
 # 🤖 workbuddy-auto-signin
 
-**每天自动领取 WorkBuddy 签到积分 + Qoder CN 每日 100 Credits 的小脚本**
+**每天自动领取 WorkBuddy 签到积分 + Qoder 每日 100 Credits 的小脚本**
 
 [项目官网 · 安装指南](https://88lin.github.io/workbuddy-auto-signin/)
 
@@ -16,9 +16,9 @@
 
 </div>
 
-> 两个自包含的 Python 脚本，每天分别帮你领取 **WorkBuddy**（腾讯 AI 编程助手）的签到积分和符合活动资格的 **Qoder CN** 账号的 100 通用 Credits。两者都只读取你自己机器上的登录态，零内置密钥，可安全分享。
+> 两个自包含的 Python 脚本，每天分别帮你领取 **WorkBuddy**（腾讯 AI 编程助手）的签到积分和符合活动资格的 **Qoder** 账号的 100 通用 Credits。两者都只读取你自己机器上的登录态，零内置密钥，可安全分享。
 >
-> Qoder CN 是可选的独立功能，需处于试用期、个人付费订阅或有效会员卡状态。免费体验版自 **2026 年 11 月 19 日 10:00（UTC+8）** 起不再开放领取，此前已领取的 Credits 在各自 30 天有效期内继续可用。Windows 下可一键安装独立计划任务，不影响 WorkBuddy；详见[可选：Qoder CN](#qoder-cn)。
+> Qoder 每日领取可独立安装。Windows 支持 Qoder CN 与国际版，macOS 支持 Qoder CN。两版活动均面向试用期和个人付费订阅用户，Qoder CN 也支持有效会员卡用户。[活动规则与安装方法](#qoder-cn)
 >
 > 👤 作者：[88lin](https://dev.88lin.eu.org/) · 📦 仓库：[github.com/88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)
 
@@ -68,7 +68,7 @@
 - ✅ 本机有 **Python 3**（任意版本，无需任何第三方包）
 - ✅ Windows 用模式 B 定时（含 Qoder CN）需要 **Windows 8 及以上**：`.ps1` 依赖系统自带的 `ScheduledTasks` 模块，Windows 7 没有这个组件、升级 PowerShell 也补不上，`schtasks.exe` 不是同一套。实测环境是 Windows 10 22H2 + Windows PowerShell 5.1；Windows 11 只在 CI 里跑过，未做真机验证
 - ⬜ 可选：装了 `git` 就能直接 `clone`；没有的话去仓库页面 **Code → Download ZIP** 解压，效果一样
-- 🎁 可选：想顺便自动领 **Qoder CN** 的每日 100 Credits，需已登录 Qoder CN 桌面端且符合活动资格；见[可选：Qoder CN](#qoder-cn)
+- 🎁 自动领取 **Qoder** 每日 100 Credits 需要登录对应版本的桌面端，并符合活动资格。[Qoder 安装方法](#qoder-cn)
 
 ---
 
@@ -507,14 +507,15 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 
 <a id="qoder-cn"></a>
 
-## 🎁 可选：Qoder CN 每日 100 Credits
+## 🎁 可选：Qoder 每日 100 Credits
 
-同一个仓库还附带一个**独立**的 `qoder_signin.py`：为符合活动资格的 [Qoder CN](https://docs.qoder.cn/events/100credits) 个人账号自动领取每日 100 通用 Credits。它和 WorkBuddy 脚本、两个 WorkBuddy 定时任务互不影响，可以只装其中一个。
+独立的 `qoder_signin.py` 为符合活动资格的个人账号自动领取每日 100 通用 Credits。Windows 支持两个版本，macOS 支持 Qoder CN。[Qoder CN 官方规则](https://docs.qoder.cn/events/100credits) · [Qoder 国际版官方规则](https://docs.qoder.com/events/100credits)
 
 活动规则（以官方页面为准）：
 
 - 每天 **10:00（UTC+8）** 刷新，每个窗口可领 **100 Credits**，领取后 **30 天**有效
-- 适用用户：**试用期用户、专业版/高级版/旗舰版个人付费订阅用户，以及有效会员卡用户**
+- Qoder CN 面向**试用期用户、专业版/高级版/旗舰版个人付费订阅用户，以及有效会员卡用户**。
+- Qoder 国际版面向 **Pro 试用期用户和 Lite / Pro / Pro+ / Ultra 个人付费订阅用户**。
 - **免费体验版自 2026 年 11 月 19 日 10:00（UTC+8）起不再开放领取**；团队版及企业订阅用户也不适用
 - 调整前已领取的 Credits 不会被收回，各笔奖励在原有 30 天有效期内继续可用；试用、订阅或会员卡失效后，从下一轮起不再符合领取条件
 - **没有补领**，错过当天窗口就没了
@@ -522,8 +523,8 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 
 ### 前置条件
 
-- 账号处于**试用期、个人付费订阅或有效会员卡状态**
-- 已安装并**登录过 Qoder CN 桌面端**（Windows / macOS）
+- 账号符合对应版本的活动资格
+- 已安装并**登录过对应版本的 Qoder 桌面端**
 - 本机有 **Python 3**（与 WorkBuddy 共用即可，无第三方包）
 
 > 自动读取登录态支持 **Windows** 与 **macOS**：
@@ -541,8 +542,14 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 ### 一键安装（Windows）
 
 ```powershell
+# Qoder CN
 powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1
+
+# Qoder 国际版
+powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1 -International
 ```
+
+两个版本共用 `QoderDailyCredits` 任务。重跑安装命令会将该任务切换到所选版本。
 
 只创建一个任务，不碰 `WorkBuddyAutoSignin` / `WorkBuddyGrowthPoll`：
 
@@ -553,7 +560,7 @@ powershell -ExecutionPolicy Bypass -File .\install-qoder-windows.ps1
 触发时间会按活动刷新时间（UTC+8 10:00）换算成本机时间；在国内时区就是上面这几个点。五次触发是为了兜住「10:05 时活动还没下发 / 刚开机网络没就绪」；领取本身幂等，已领过只会查询，不会重复领。
 
 > [!NOTE]
-> 脚本**不会**自动使用 refresh token 续期。这样不会和桌面端争抢刷新令牌轮换，代价是登录态过期后需要你打开一次 Qoder CN 桌面端。输出里的 `token_expires_at` 是当前令牌的到期时间；`AUTH_REJECTED` 就是提醒你重新登录。
+> 登录有效期由客户端管理。若出现 `AUTH_REJECTED`，请打开对应版本的 Qoder 桌面端重新登录。输出中的 `token_expires_at` 是当前登录态的到期时间。
 
 ### 一键安装（macOS）
 
@@ -584,6 +591,8 @@ python qoder_signin.py auto --dry-run  # 只报告会领到什么
 python qoder_signin.py auto            # 真的领取（幂等）
 ```
 
+Windows 国际版在命令后加 `--international`，例如 `python qoder_signin.py status --international`。该模式读取 `%APPDATA%\com.qoder.app*` 下的国际版登录态，连接 `https://openapi.qoder.sh`，自动领取范围为每天 10:00（UTC+8）刷新的 100 Credits 活动。
+
 `doctor` / `status` / `auto` 都输出一行 JSON。领取成功时 `report` 形如 `成功领取 100 Credits（act-20261013-146，领取后 30 天有效）`；本窗口已领过则是 `本周期已领取 100 Credits（...）`。
 
 **日志**：默认写在脚本同目录的 `qoder_signin.log`。和 WorkBuddy 轮询一样，只有**真领到、活动异常或出错**才落盘；「已领过」「没有活动」不写。想连空跑也记录，设 `QODER_SIGNIN_LOG_EMPTY=1`。
@@ -612,6 +621,8 @@ bash uninstall-qoder-macos.sh
 
 ### 配置
 
+登录态、服务地址和设备组件的环境变量覆盖项用于默认的 Qoder CN 模式。日志设置适用于两版。
+
 | 环境变量 | 作用 |
 |---|---|
 | `QODER_AUTH_DIR` | 指定 Qoder CN 数据目录；Windows 默认扫描 `%APPDATA%\com.qodercn.app*`，macOS 默认扫描 `~/Library/Application Support/com.qodercn.app*` |
@@ -623,10 +634,10 @@ bash uninstall-qoder-macos.sh
 | `QODER_SIGNIN_LOG_EMPTY=1` | 空跑也写日志 |
 
 > [!TIP]
-> 装完先跑一次 `python qoder_signin.py doctor` 和 `python qoder_signin.py status`：前者确认本机能解密登录态，后者确认服务端认证和活动下发正常。两者都不领取，可以放心重复执行。
+> 安装后可运行 `python qoder_signin.py doctor` 检查登录态，再运行 `python qoder_signin.py status` 检查服务端活动下发。国际版在两个命令末尾都加 `--international`。这两个命令只查询状态。
 
 > [!WARNING]
-> Credits 领取接口同样是从桌面端行为推导的，服务端改一版就可能失效。脚本不含任何密钥，只读取运行者本机的 Qoder CN 登录态；不会打印 token，也不会改写登录态文件。使用风险自负，请遵守 Qoder 的服务条款。
+> Credits 领取接口同样是从桌面端行为推导的，服务端改一版就可能失效。脚本只读取运行者本机对应版本的 Qoder 登录态。使用风险自负，请遵守 Qoder 的服务条款。
 
 ---
 
