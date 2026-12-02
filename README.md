@@ -115,6 +115,7 @@ cd workbuddy-auto-signin
   ```text
   运行 <python> <signin.py 的绝对路径> auto，
   把命令输出的 JSON 里 report 字段的内容，直接一句话汇报给我。
+  如果输出了 update_hint，也把更新和反馈建议告诉我。
   若 JSON 的 needs_attention 为 true 或命令退出码非 0，额外提醒我处理。
   ```
 
@@ -423,6 +424,9 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 
 ## 🔧 配置
 
+<details>
+<summary>查看 WorkBuddy 环境变量</summary>
+
 | 环境变量 | 作用 |
 |---|---|
 | `WORKBUDDY_AUTH_FILE` | 自动探测失败时，手动指定凭据文件路径 |
@@ -433,6 +437,8 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行的网络请求时间预算。签到类命令默认 `420`（7 分钟）、上限 `540`；`silent-poll` / `silent-growth` 轮询默认 `180`、上限 `240`。**Windows 上须为正数且小于对应计划任务的 `ExecutionTimeLimit`**（macOS launchd 无此限制）。非法值、`≤0` 或超上限都会夹到安全值，并在输出里附 `config_warning` |
 | `WORKBUDDY_GROWTH_LOG_EMPTY` | 设为 `1`（或 `true`/`yes`/`on`）时，`silent-poll` 连空跑也写日志；默认只在领到东西或出错时记录 |
 | `WORKBUDDY_CAMPAIGN_CODES` | 可选：逗号分隔的官方 `portal/activity/tasks` 活动码列表；未设时自动扫描横幅关联与内置活动码 |
+
+</details>
 
 > [!NOTE]
 > 时间预算须小于计划任务的 `ExecutionTimeLimit`。两个任务的时限不同，所以上限也分开算：签到任务 PT10M → 上限 `540`，轮询任务 PT5M → 上限 `240`，各留 60 秒给解释器启动和收尾。网络异常时单个请求最坏要耗 30 秒，若不设上限，接口逐个超时会把任务跑穿被系统强杀——而结果是在最后才写日志的，当天记录会整条丢失。预算耗尽时脚本主动收尾并如实记录，剩余项留到下次。
@@ -471,6 +477,15 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 
 ## 🧪 排错
 
+需要处理的结果会在 `update_hint` 中附上更新和反馈链接。先核对计划任务或 AI 自动化实际运行的 `signin.py` 路径。通过 Git 克隆安装时，可在仓库目录运行 `git pull --ff-only`。直接下载脚本时，请从项目仓库下载最新版并替换对应文件。[项目仓库](https://github.com/88lin/workbuddy-auto-signin)
+
+也可以把下面这段指令交给 AI 助手。
+
+> 帮我确认 WorkBuddy 自动签到实际用的是哪份脚本，再把它更新到官方仓库最新版。保留本机的账号配置和定时任务，更新后运行 `python signin.py doctor` 和 `python signin.py status`，告诉我检查结果。[项目仓库](https://github.com/88lin/workbuddy-auto-signin)
+
+<details>
+<summary>查看详细错误码与处理方法</summary>
+
 | 现象 | 处理 |
 |---|---|
 | `NO_AUTH / 未找到登录凭据` | 先登录一次 WorkBuddy 桌面端（Linux 则是 CodeBuddy CLI）；或设置 `WORKBUDDY_AUTH_FILE` |
@@ -499,6 +514,8 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 | `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 该账号的凭据快照已过期或被服务端拒绝：重新登录它，再 `python signin.py bind <名字> --force` |
 | `DEFERRED` / 多账号提示留到下一轮 | 时间预算不够再跑一个账号，属正常保护；账号数多时调大 `WORKBUDDY_BUDGET_SECONDS`（须小于计划任务时限） |
 | `MISSING` / 凭据副本丢失 | `accounts/` 里的快照被删了：重新登录该账号后 `python signin.py bind <名字> --force` |
+
+</details>
 
 > [!IMPORTANT]
 > 需要处理的结果会附 `needs_attention: true`；静默模式也会记录认证错误。成长中心部分步骤成功不会掩盖其他步骤的硬失败，失败原因会同时进入 `report`。`status` / `claim` / `all` 请求失败返回非零退出码，`all` 的状态查询失败时不会继续领取。

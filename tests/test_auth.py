@@ -137,8 +137,24 @@ class AuthTests(unittest.TestCase):
             post.assert_not_called()
         log = Path(os.environ["WORKBUDDY_SIGNIN_LOG"]).read_text(encoding="utf-8")
         self.assertEqual(log.count('"result": "AUTH_ERROR"'), 3)
+        for line in log.splitlines():
+            out = json.loads(line.split("] ", 1)[1])
+            self.assertEqual(out["reason"], "UNSUPPORTED_ENVELOPE")
+            self.assertIn("更新到最新版", out["update_hint"])
+            self.assertIn("https://github.com/88lin/workbuddy-auto-signin\n", out["update_hint"])
+            self.assertIn("https://github.com/88lin/workbuddy-auto-signin/issues", out["update_hint"])
         self.assertNotIn("envelope", log)
         self.assertEqual(self.auth_file.read_bytes(), before)
+
+    def test_status_output_only_suggests_updating_on_failure(self):
+        for reply, code in (((200, {"code": 0, "data": {"active": True}}), 0),
+                            ((404, {"msg": "endpoint not found"}), 1)):
+            stdout = io.StringIO()
+            with self.subTest(reply=reply), patch("sys.stdout", stdout), \
+                    patch.object(signin, "post", return_value=reply):
+                self.assertEqual(signin.main(["status", "--account", "current"]), code)
+                out = json.loads(stdout.getvalue())
+                self.assertEqual("update_hint" in out, code != 0)
 
     def test_output_redacts_token_even_in_nested_errors(self):
         signin.resolve_session(session())

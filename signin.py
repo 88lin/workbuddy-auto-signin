@@ -1908,6 +1908,14 @@ def emit(out, action):
         out.setdefault("needs_attention", out.get("result") in (
             "ERROR", "UNKNOWN", "NETWORK", "TIMEOUT", "NO_AUTH", "NO_SESSION",
             "AUTH_ERROR", "AUTH_REJECTED", "FORBIDDEN"))
+        if out["needs_attention"]:
+            out["update_hint"] = (
+                "如果 WorkBuddy 更新后开始报错，或按报错提示处理后仍失败，"
+                "请先将 workbuddy-auto-signin 更新到最新版再试。"
+                "项目仓库 https://github.com/88lin/workbuddy-auto-signin\n"
+                "如果已是最新版且问题仍可复现，请提交 Issue，附上 WorkBuddy 版本、脚本版本或提交号，"
+                "以及脱敏后的报错日志。问题反馈 https://github.com/88lin/workbuddy-auto-signin/issues"
+            )
     if _config_warning and isinstance(out, dict):
         out = dict(out, config_warning=_config_warning)
     if isinstance(out, dict) and action in ("auto", "silent"):
