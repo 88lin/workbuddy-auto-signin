@@ -385,6 +385,11 @@ python signin.py bind <名字> --force
 
 ## ⚙️ 工作原理
 
+<a id="workbuddy-ai"></a>
+
+<details>
+<summary>查看凭据兼容、WorkBuddy AI 版与签到流程</summary>
+
 登录后，WorkBuddy 桌面端写出 JSON 会话文件 `workbuddy-desktop.info`。旧版本的 `accessToken` 是明文字符串，新版本可能为 `$wbEncrypted` 字段信封。脚本先校验格式；受支持的 `sym-v1 / suite 1` 信封由本机客户端自带的运行时在隐藏子进程中解密，只通过内存管道返回 access token。脚本不处理 refresh token，登录及续期仍由客户端负责。
 
 | 凭据来源 | 支持情况 |
@@ -394,8 +399,6 @@ python signin.py bind <名字> --force
 | macOS 新版字段加密 | 已实现 `.app` 可执行文件发现及同一管道协议；尚待客户端实机验证 |
 | Windows · WorkBuddy AI 版 | 凭据为 `workbuddy-desktop-ai.info`，后端为 `https://www.workbuddy.ai`；加密凭据用 AI 版自己的 `WorkBuddyAI.exe` 解密。5.9.4 已进行本机解密与只读认证验证 |
 | 其他加密格式或不具备原生存储接口的运行时 | 明确返回 `AUTH_ERROR`，不发送无效令牌 |
-
-<a id="workbuddy-ai"></a>
 
 **WorkBuddy AI 版**的凭据结构与国内版相同，区别是文件名带 `-ai` 后缀、不写 `auth.endpoint`，只用 `auth.domain = www.workbuddy.ai` 标明后端。脚本据此把默认服务地址设为 `https://www.workbuddy.ai`，凭据里显式写了 `endpoint` 时仍以它为准。两版客户端各自持有解密密钥，所以运行时也按版本查找（`WorkBuddyAI\WorkBuddyAI.exe`、卸载项 `WorkBuddy AI <版本>`），不会拿另一版客户端去解密。两版都装且都登录时默认读国内版凭据；要跑 AI 版，用 `WORKBUDDY_AUTH_FILE` 指向 `workbuddy-desktop-ai.info`，或用 `bind <名字> --from <路径>` 把它绑定成一个账号。macOS 的 AI 版尚未适配。
 
@@ -419,6 +422,8 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 > 查询请求按网络错误或服务端 5xx 退避重试，次数受时间预算限制；补登、抽奖、领奖等写操作**不**重试，避免超时发生在服务端处理完成之后造成重复提交。两个签到接口例外——状态查询是只读的，领取接口本身幂等（当天重复领取只会返回「已签」，不会再发一次积分），故允许重试。整个运行受时间预算约束，详见「配置」。
 >
 > 所有请求都打到官方客户端用的同一个 endpoint（国内版 `https://copilot.tencent.com`，AI 版 `https://www.workbuddy.ai`）。签到接口系从桌面端 `app.asar` 逆向得到，仅供个人自动化使用。
+
+</details>
 
 ---
 
