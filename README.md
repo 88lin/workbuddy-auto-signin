@@ -76,7 +76,7 @@
 
 ## 📋 前置条件
 
-- ✅ 已安装并**登录过 WorkBuddy 桌面端**（登录后自动写出凭据文件，脚本靠它鉴权；Windows 上的 **WorkBuddy AI 版**也会自动识别，见[工作原理](#workbuddy-ai)）；**Linux 没有**桌面端，登录过 [CodeBuddy CLI](https://www.codebuddy.cn) 即可，脚本会自动探测它的凭据
+- ✅ 已安装并**登录过 WorkBuddy 桌面端**（登录后自动写出凭据文件，脚本靠它鉴权；Windows 上的 **WorkBuddy AI 版**也会自动识别，见[工作原理](#workbuddy-ai)）；**Windows / Linux** 没装桌面端时，登录过 [CodeBuddy CLI](https://www.codebuddy.cn) 也可以，脚本会自动探测它的凭据
 - ✅ 本机有 **Python 3**（任意版本，无需任何第三方包）
 - ✅ Windows 用模式 B 定时（含 Qoder CN）需要 **Windows 8 及以上**：`.ps1` 依赖系统自带的 `ScheduledTasks` 模块，Windows 7 没有这个组件、升级 PowerShell 也补不上，`schtasks.exe` 不是同一套。实测环境是 Windows 10 22H2 + Windows PowerShell 5.1；Windows 11 只在 CI 里跑过，未做真机验证
 - ⬜ 可选：装了 `git` 就能直接 `clone`；没有的话去仓库页面 **Code → Download ZIP** 解压，效果一样
@@ -406,7 +406,7 @@ python signin.py bind <名字> --force
 
 | 凭据来源 | 支持情况 |
 |---|---|
-| Windows / macOS 旧明文、Linux CodeBuddy CLI 明文 | 保留原路径，无需客户端解密运行时 |
+| Windows / macOS 旧明文、Windows / Linux CodeBuddy CLI 明文 | 保留原路径，无需客户端解密运行时 |
 | Windows 新版字段加密 | 支持 `sym-v1 / suite 1`；5.6.2、5.7.3、5.8.3 已进行本机解密与只读认证验证，其他版本按格式与运行时能力检测 |
 | macOS 新版字段加密 | 已实现 `.app` 可执行文件发现及同一管道协议；尚待客户端实机验证 |
 | Windows · WorkBuddy AI 版 | 凭据为 `workbuddy-desktop-ai.info`，后端为 `https://www.workbuddy.ai`；加密凭据用 AI 版自己的 `WorkBuddyAI.exe` 解密。5.9.4 已进行本机解密与只读认证验证 |
@@ -505,7 +505,7 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 
 | 现象 | 处理 |
 |---|---|
-| `NO_AUTH / 未找到登录凭据` | 先登录一次 WorkBuddy 桌面端（Linux 则是 CodeBuddy CLI）；或设置 `WORKBUDDY_AUTH_FILE` |
+| `NO_AUTH / 未找到登录凭据` | 先登录一次 WorkBuddy 桌面端（Windows / Linux 也可用 CodeBuddy CLI）；或设置 `WORKBUDDY_AUTH_FILE` |
 | `NO_AUTH / WORKBUDDY_AUTH_FILE 指向的文件不存在` | 环境变量路径写错了——核对 `looked_in` 字段里的实际路径 |
 | `NO_SESSION` | 本地缺少登录会话或必要字段，请先登录客户端 |
 | `AUTH_ERROR / INVALID_FORMAT` | 凭据结构或令牌格式无效；先检查凭据来源和客户端版本 |
