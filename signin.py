@@ -816,6 +816,7 @@ def find_auth_file():
     candidates = [
         os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端
         os.path.join(local, AI_AUTH_BASENAME),                               # Windows 桌面端（AI 版）
+        os.path.join(local, CLI_AUTH_BASENAME),                              # Windows CodeBuddy CLI / 插件
         os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端
         os.path.join(xdg_data, CLI_AUTH_BASENAME),                           # Linux CodeBuddy CLI
         os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）
