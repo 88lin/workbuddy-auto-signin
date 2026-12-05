@@ -841,7 +841,11 @@ def _is_daily_credits(campaign):
 
 def select_campaigns(payload, now, daily_only=False):
     """把活动列表分成：可领取 / 本窗口已领 / 其它发币活动。"""
-    benefit = [c for c in _campaigns(payload) if c.get("actionType") == "CLAIM_BENEFIT"]
+    # 服务端自 2026-12 起把每日 Credits 活动的 actionType 从 CLAIM_BENEFIT
+    # 改为 VIEW_DETAILS，claimStatus 仍为 CLAIMABLE，POST /claim 照常发奖。
+    # 两者都接受，避免把活动全部过滤后误报 INACTIVE。
+    benefit = [c for c in _campaigns(payload)
+               if c.get("actionType") in ("CLAIM_BENEFIT", "VIEW_DETAILS")]
     if daily_only:
         benefit = [c for c in benefit if _is_daily_credits(c)]
     active = [c for c in benefit if _is_active(c, now)]
