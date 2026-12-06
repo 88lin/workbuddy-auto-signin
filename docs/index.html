@@ -649,13 +649,14 @@ h1,h2,h3,h4{letter-spacing:-.03em}
 .nav__link.is-on{background:#E8F5F0;color:var(--brand-2);font-weight:600}
 /* 版本入口与更新日志 */
 .hero__meta{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;max-width:100%}
+.hero__meta .kicker,.hero__meta .version-pill{min-height:38px;padding-block:0}
 .version-pill{
-  display:inline-flex;align-items:center;gap:9px;min-height:40px;padding:4px 6px 4px 13px;
+  position:relative;display:inline-flex;align-items:center;gap:9px;padding-inline:13px 6px;
   border:1px solid #B1D7C9;border-radius:var(--r-pill);
   background:linear-gradient(145deg,#FBFFFD,#DDF3EA);color:var(--brand-2);
   box-shadow:0 1px 2px rgba(14,26,23,.06),0 8px 16px -14px rgba(11,93,87,.48);
   font:700 13px/1 var(--mono);white-space:nowrap;
-  transition:border-color .18s var(--ease),transform .18s var(--ease),box-shadow .18s var(--ease);
+  transition:border-color .18s var(--ease),box-shadow .18s var(--ease);
 }
 .version-pill__chevron{
   width:25px;height:25px;display:grid;place-items:center;flex:none;border-radius:50%;background:#D1EDE1;
@@ -664,7 +665,7 @@ h1,h2,h3,h4{letter-spacing:-.03em}
   content:"";width:7px;height:7px;margin-bottom:3px;
   border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:rotate(45deg);
 }
-.version-pill:hover{border-color:#71AE9D;transform:translateY(-1px);box-shadow:0 6px 18px -10px rgba(11,93,87,.45)}
+.version-pill:hover{border-color:#71AE9D;box-shadow:0 6px 18px -10px rgba(11,93,87,.45)}
 .version-pill:focus-visible{border-radius:var(--r-pill)}
 
 .changelog{padding-top:0}
@@ -725,7 +726,9 @@ h1,h2,h3,h4{letter-spacing:-.03em}
 
 @media(max-width:640px){
   .hero__meta .kicker{padding-inline:9px;font-size:12px;gap:5px}
-  .version-pill{min-height:44px;gap:7px;padding-inline:10px 5px}
+  .version-pill{gap:7px;padding-inline:10px 5px}
+  /* 胶囊同高，链接仍保留 44px 的触控高度。 */
+  .version-pill::before{content:"";position:absolute;inset:-4px 0}
   .version-pill__chevron{width:22px;height:22px}
   .changelog__head{margin-bottom:16px}
   .release-current{grid-template-columns:minmax(0,1fr);gap:22px}
