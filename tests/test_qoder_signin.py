@@ -196,6 +196,54 @@ class CliTests(unittest.TestCase):
         self.assertEqual(emit.call_args.args[1], "silent")
 
 
+class StatusTests(unittest.TestCase):
+    def test_names_campaigns_and_indicates_which_can_be_auto_claimed(self):
+        daily = campaign("daily", "CLAIMABLE", placements=[{"content": {
+            "en": {"title": "Claim 100 Credits Daily"},
+            "zh": {"title": "每天领 100 Credits"},
+        }}])
+        details = campaign("flova", "CLAIMABLE", action="VIEW_DETAILS", placements=[
+            None, {"content": {"en": {"title": "Flova Video Challenge"}}},
+        ])
+        del details["benefit"]
+        expired = campaign("expired", "CLAIMABLE", endAt=NOW - 1, placements={"content": None})
+        api = FakeApi({"campaigns": [daily, details, expired]})
+
+        with mock.patch.object(qoder.time, "time", return_value=NOW):
+            out, code = qoder.run_status(api)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [(row["title"], row["status"], row["auto_claimable"]) for row in out["campaigns"]],
+            [("每天领 100 Credits", "CLAIMABLE", True),
+             ("Flova Video Challenge", "CLAIMABLE", False),
+             (None, "CLAIMABLE", False)],
+        )
+        self.assertEqual(api.claimed, [])
+
+    def test_international_status_uses_the_daily_credit_filter(self):
+        start = int(datetime(2026, 12, 2, 2, tzinfo=timezone.utc).timestamp())
+        api = FakeApi({"campaigns": [
+            campaign("daily", "CLAIMABLE", startAt=start, endAt=start + 86340),
+            campaign("renewal", "CLAIMABLE", amount=1000, startAt=start, endAt=start + 86340),
+            campaign("promotion", "CLAIMABLE", startAt=start, endAt=start + 7 * 86400),
+        ]})
+
+        with (
+            mock.patch.object(qoder, "IS_WINDOWS", True),
+            mock.patch.object(qoder, "_resolve_token", return_value=("synthetic", {})),
+            mock.patch.object(qoder, "risk_headers", return_value={}),
+            mock.patch.object(qoder.time, "time", return_value=start + 3600),
+            mock.patch.object(qoder, "Api", return_value=api),
+            mock.patch.object(qoder, "emit") as emit,
+        ):
+            self.assertEqual(qoder.main(["status", "--international"]), 0)
+
+        rows = emit.call_args.args[0]["campaigns"]
+        self.assertEqual([row["auto_claimable"] for row in rows], [True, False, False])
+        self.assertEqual(api.claimed, [])
+
+
 class ClaimTests(unittest.TestCase):
     def test_claims_claimable_campaign(self):
         api = FakeApi({"campaigns": [campaign("today", "CLAIMABLE")]},

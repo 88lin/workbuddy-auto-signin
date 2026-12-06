@@ -630,7 +630,9 @@ python qoder_signin.py auto            # 真的领取（幂等）
 
 Windows 国际版在命令后加 `--international`，例如 `python qoder_signin.py status --international`。该模式读取 `%APPDATA%\com.qoder.app*` 下的国际版登录态，连接 `https://openapi.qoder.sh`，自动领取范围为每天 10:00（UTC+8）刷新的 100 Credits 活动。
 
-`doctor` / `status` / `auto` 都输出一行 JSON。领取成功时 `report` 形如 `成功领取 100 Credits（act-20261013-146，领取后 30 天有效）`；本窗口已领过则是 `本周期已领取 100 Credits（...）`。
+`doctor` / `status` / `auto` 都输出一行 JSON。`status` 的活动列表中，`title` 是活动名称，`auto_claimable` 表示脚本按当前版本和活动窗口是否会尝试领取。
+
+领取成功时 `report` 形如 `成功领取 100 Credits（act-20261013-146，领取后 30 天有效）`；本窗口已领过则是 `本周期已领取 100 Credits（...）`。
 
 **日志**：默认写在脚本同目录的 `qoder_signin.log`。和 WorkBuddy 轮询一样，只有**真领到、活动异常或出错**才落盘；「已领过」「没有活动」不写。想连空跑也记录，设 `QODER_SIGNIN_LOG_EMPTY=1`。
 

@@ -786,6 +786,22 @@ def _campaigns(payload):
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _campaign_title(campaign):
+    placements = campaign.get("placements")
+    if not isinstance(placements, list):
+        return None
+    for placement in placements:
+        content = placement.get("content") if isinstance(placement, dict) else None
+        if not isinstance(content, dict):
+            continue
+        for language in ("zh", "en"):
+            localized = content.get(language)
+            title = localized.get("title") if isinstance(localized, dict) else None
+            if isinstance(title, str) and title.strip():
+                return title.strip()
+    return None
+
+
 def _amount(campaign):
     benefit = campaign.get("benefit")
     if isinstance(benefit, dict):
@@ -1075,7 +1091,7 @@ def run_doctor(international=False):
     return out
 
 
-def run_status(api):
+def run_status(api, daily_only=False):
     code, payload, err = api.campaigns(retry=True)
     if code == 401:
         return _result("AUTH_REJECTED",
@@ -1092,11 +1108,14 @@ def run_status(api):
 
     rows = []
     now = time.time()
+    todo = select_campaigns(payload, now, daily_only=daily_only)["todo"]
     for campaign in _campaigns(payload):
         rows.append({
             "campaign": campaign.get("campaignKey"),
+            "title": _campaign_title(campaign),
             "action": campaign.get("actionType"),
             "status": campaign.get("claimStatus"),
+            "auto_claimable": campaign in todo,
             "credits": _amount(campaign),
             "active": _is_active(campaign, now),
             "window": _window(campaign),
@@ -1137,7 +1156,7 @@ def run(action, dry_run=False, once=False, base_url=None, international=False):
     api = Api(token, base_url or endpoint, risk_headers(sess.get("_auth_dir"), international))
 
     if action == "status":
-        out, code = run_status(api)
+        out, code = run_status(api, daily_only=international)
         emit(out, action)
         return code
 
