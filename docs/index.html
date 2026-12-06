@@ -651,7 +651,7 @@ h1,h2,h3,h4{letter-spacing:-.03em}
 .hero__meta{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;max-width:100%}
 .hero__meta .kicker,.hero__meta .version-pill{min-height:38px;padding-block:0}
 .version-pill{
-  position:relative;display:inline-flex;align-items:center;gap:9px;padding-inline:13px 6px;
+  display:inline-flex;align-items:center;gap:9px;padding-inline:13px 6px;
   border:1px solid #B1D7C9;border-radius:var(--r-pill);
   background:linear-gradient(145deg,#FBFFFD,#DDF3EA);color:var(--brand-2);
   box-shadow:0 1px 2px rgba(14,26,23,.06),0 8px 16px -14px rgba(11,93,87,.48);
@@ -724,12 +724,12 @@ h1,h2,h3,h4{letter-spacing:-.03em}
 .release-row__copy strong{font-size:16px;line-height:1.45}
 .release-row__copy span{font-size:14px;line-height:1.6}
 
+@media(max-width:880px){
+  .hero__meta .version-pill{display:none}
+}
+
 @media(max-width:640px){
   .hero__meta .kicker{padding-inline:9px;font-size:12px;gap:5px}
-  .version-pill{gap:7px;padding-inline:10px 5px}
-  /* 胶囊同高，链接仍保留 44px 的触控高度。 */
-  .version-pill::before{content:"";position:absolute;inset:-4px 0}
-  .version-pill__chevron{width:22px;height:22px}
   .changelog__head{margin-bottom:16px}
   .release-current{grid-template-columns:minmax(0,1fr);gap:22px}
   .release-row{grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;padding-block:16px}
