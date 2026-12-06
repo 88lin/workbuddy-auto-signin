@@ -315,6 +315,12 @@ class AuthTests(unittest.TestCase):
             with patch("os.path.exists", side_effect=lambda path: path == expected):
                 self.assertEqual(signin.find_auth_file()[0], expected)
 
+    def test_windows_cli_auth_path(self):
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": self.temp.name}):
+            expected = os.path.join(self.temp.name, signin.CLI_AUTH_BASENAME)
+            with patch("os.path.exists", side_effect=lambda path: path == expected):
+                self.assertEqual(signin.find_auth_file()[0], expected)
+
 
 @unittest.skipUnless(NODE, "Node is needed only to test the embedded helper")
 class HelperTests(unittest.TestCase):

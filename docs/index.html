@@ -909,7 +909,7 @@ h1,h2,h3,h4{letter-spacing:-.03em}
           <h2>Windows / macOS<br><span class="nw">安装与定时</span></h2>
           <p class="g-split__p">Windows 通过任务计划程序定时，macOS 使用 launchd。两种方式都需要 Python 3，无需额外安装 Node 或 Python 包。</p>
           <ul class="g-pre">
-            <li>已登录 WorkBuddy 桌面端<span>（Linux 登录 CodeBuddy CLI 即可）</span></li>
+            <li>已登录 WorkBuddy 桌面端<span>（Windows 也可登录 CodeBuddy CLI）</span></li>
             <li>本机有 Python 3，<span class="nw">无需第三方包</span></li>
             <li>Windows 8+ 或 macOS<span>（模式 B 的系统级定时）</span></li>
           </ul>
@@ -1176,7 +1176,7 @@ bash uninstall-qoder-macos.sh</pre>
               <div class="ref-wrap"><table class="ref-table">
                 <thead><tr><th>现象</th><th>处理</th></tr></thead>
                 <tbody>
-                  <tr><td>NO_AUTH</td><td>先登录一次桌面端（Linux 用 CodeBuddy CLI），或设置 WORKBUDDY_AUTH_FILE</td></tr>
+                  <tr><td>NO_AUTH</td><td>先登录 WorkBuddy 桌面端（Windows / Linux 也可用 CodeBuddy CLI），或设置 WORKBUDDY_AUTH_FILE</td></tr>
                   <tr><td>AUTH_ERROR / UNSUPPORTED_ENVELOPE</td><td>加密格式尚不支持，更新脚本；反复重新登录不会解决</td></tr>
                   <tr><td>AUTH_REJECTED / HTTP 401</td><td>服务端拒绝认证，检查登录状态、凭据对应的服务地址与脚本版本</td></tr>
                   <tr><td>FORBIDDEN / HTTP 403</td><td>账号权限或活动条件不足；连登档位未解锁属正常业务状态</td></tr>
