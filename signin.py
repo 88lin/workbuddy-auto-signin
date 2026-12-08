@@ -96,7 +96,7 @@ RUNTIME_LAYOUTS = {
     EDITION_AI: ("WorkBuddyAI", "WorkBuddyAI.exe",
                  r"WorkBuddy\s*AI(?:\s+\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?)?"),
 }
-# Linux 没有桌面端，入口是 CodeBuddy CLI；它写出的凭据文件名不同、放在 XDG 数据目录
+# CodeBuddy CLI 在 Linux 上使用 XDG 数据目录，凭据文件名与桌面端不同。
 # （issue #4 实测：~/.local/share/CodeBuddyExtension/Data/Public/auth/Tencent-Cloud.coding-copilot.info，
 #  JSON 结构与桌面端一致，签到/成长中心接口全部照常工作）
 CLI_AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth",
@@ -587,6 +587,8 @@ def find_workbuddy_runtime(edition=EDITION_CN):
     elif sys.platform == "darwin" and edition == EDITION_CN:
         candidates = [_mac_runtime(os.path.join(root, "WorkBuddy.app"))
                       for root in ("/Applications", os.path.join(home, "Applications"))]
+    elif sys.platform == "linux" and edition == EDITION_CN:
+        candidates.append("/opt/WorkBuddy/workbuddy")
     for path in candidates:
         if path and os.path.isfile(path) and (os.name == "nt" or os.access(path, os.X_OK)):
             runtime = os.path.abspath(path)
@@ -819,9 +821,13 @@ def find_auth_file():
         os.path.join(local, CLI_AUTH_BASENAME),                              # Windows CodeBuddy CLI / 插件
         os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端
         os.path.join(xdg_data, CLI_AUTH_BASENAME),                           # Linux CodeBuddy CLI
+    ]
+    if sys.platform == "linux":
+        candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端
+    candidates.extend([
         os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）
         os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),  # 兜底
-    ]
+    ])
     for c in candidates:
         if os.path.exists(c):
             return c, candidates

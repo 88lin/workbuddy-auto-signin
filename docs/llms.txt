@@ -2,7 +2,7 @@
 
 > 88lin 维护的非官方 MIT 开源 Python 项目。WorkBuddy 脚本使用本机登录态，领取签到积分和符合条件的成长中心奖励，支持多账号轮转。
 
-Windows 和 macOS 支持每天本地时间 00:05 定时运行及每 4 小时轮询，系统定时不消耗 AI Token。Linux 在登录 CodeBuddy CLI 后可手动运行或使用 cron。
+Windows 和 macOS 支持每天本地时间 00:05 定时运行及每 4 小时轮询，系统定时不消耗 AI Token。Linux 可手动运行或使用 cron，脚本会查找官方 x64 `.deb` 版 WorkBuddy 桌面端和 CodeBuddy CLI 的凭据。
 
 仓库还提供独立的 Qoder 每日 100 Credits 脚本。Windows 支持 Qoder CN 和国际版，国际版使用 `install-qoder-windows.ps1 -International` 安装。macOS 支持 Qoder CN。活动资格以各版官方规则为准。
 
