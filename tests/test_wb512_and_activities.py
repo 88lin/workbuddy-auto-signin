@@ -66,10 +66,36 @@ class VersionedRuntimeDiscoveryTests(unittest.TestCase):
         self._make_version("5.12.1", exe_name="OtherRuntime.exe")
         self.assertEqual(signin._resolve_versioned_runtime(str(self.launcher)), str(target))
 
-    def test_explicit_override_is_not_rewritten_even_if_versions_exists(self):
-        self._make_version("5.12.1")
-        with patch.dict(os.environ, {"WORKBUDDY_EXE": str(self.launcher)}):
-            self.assertEqual(signin.find_workbuddy_runtime(), os.path.abspath(str(self.launcher)))
+    def test_explicit_override_resolves_launcher_but_preserves_pinned_version(self):
+        old = self._make_version("5.11.0")
+        target = self._make_version("5.12.1")
+        (self.root / "activation.record").write_text(
+            "WB-ACTIVATION-1\n1\nhealthy\n5.12.1\n-\n0\n",
+            encoding="utf-8",
+        )
+        with patch.object(signin.sys, "platform", "win32"):
+            with patch.dict(os.environ, {"WORKBUDDY_EXE": str(self.launcher)}):
+                self.assertEqual(signin.find_workbuddy_runtime(), os.path.abspath(str(target)))
+            with patch.dict(os.environ, {"WORKBUDDY_EXE": str(old)}):
+                self.assertEqual(signin.find_workbuddy_runtime(), os.path.abspath(str(old)))
+
+    def test_bound_account_auth_rejected_includes_rebind_hint(self):
+        auth_file = self.root / "workbuddy-desktop.info"
+        auth_file.write_text(
+            json.dumps({
+                "auth": {"accessToken": "synthetic-token", "endpoint": "https://copilot.tencent.com"},
+                "account": {"uid": "uid-1"},
+            }),
+            encoding="utf-8",
+        )
+        entry = {"name": "work", "uid": "uid-1"}
+        with patch.object(signin, "post", return_value=(401, {})):
+            code, bound_out, _, _ = signin._run_one_account("status", str(auth_file), label="work", entry=entry)
+            _, current_out, _, _ = signin._run_one_account("status", str(auth_file), label=None, entry=None)
+        self.assertEqual((code, bound_out["result"]), (1, "AUTH_REJECTED"))
+        self.assertIn("退出登录", bound_out["report"])
+        self.assertIn("signin.py bind work --force", bound_out["report"])
+        self.assertNotIn("bind", current_out["report"])
 
     def test_doctor_reports_versioned_runtime_metadata(self):
         target = self._make_version("5.12.1")

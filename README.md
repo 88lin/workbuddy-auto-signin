@@ -326,12 +326,16 @@ python signin.py auto --account current     # 只跑客户端当前登录账号�
 # 1. 在桌面端登录账号 A
 python signin.py bind work
 
-# 2. 在桌面端退出登录、换成账号 B 登录
+# 2. 先完全关闭 WorkBuddy 桌面端（不要点客户端里的「退出登录」），
+#    移走或删除本地凭据文件 workbuddy-desktop.info，再重新打开客户端登录账号 B
 python signin.py bind home
 
 # 3. 确认结果（uid 只显示前 8 位，方便区分即可）
 python signin.py accounts
 ```
+
+> [!WARNING]
+> **切号绑定时不要点击客户端的「退出登录」**——主动退出登录会通知服务端直接吊销当前会话令牌，导致刚绑定的账号 A 快照立刻报 `401 (AUTH_REJECTED)`。先完全关闭客户端再移走/删除本地 `workbuddy-desktop.info` 后重新登录，可避免触发注销接口。
 
 输出类似：
 
@@ -421,7 +425,7 @@ python signin.py bind <名字> --force
 
 Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现客户端。只有默认目录找不到时，才读取当前用户和本机的 32/64 位卸载注册条目，支持自定义安装目录、带空格或逗号的路径。注册表权限不足或条目失效会跳过；未登记的安装仍可用 `WORKBUDDY_EXE` 指定路径。注册表探测只读取信息，不修改注册表，也不执行卸载命令。
 
-自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现优先从 `activation.record` 读取激活版本，再在对应目录寻找固定名称的客户端主程序（激活记录缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；`WORKBUDDY_EXE` 显式覆盖时仍保持原样透传（5.12.1+ 请直接指向 `WorkBuddy-app.exe`）。
+自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现优先从 `activation.record` 读取激活版本，再在对应目录寻找固定名称的客户端主程序（激活记录缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；Windows 下 `WORKBUDDY_EXE` 指向安装根目录的 `WorkBuddy.exe` 时也会自动解析到当前激活版本的 `WorkBuddy-app.exe`，若直接指向具体版本的 `WorkBuddy-app.exe` 则原样保留。
 
 签到流程：
 
@@ -451,7 +455,7 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 |---|---|
 | `WORKBUDDY_AUTH_FILE` | 自动探测失败时，手动指定凭据文件路径 |
 | `WORKBUDDY_ACCOUNTS_DIR` | 多账号清单与凭据副本的存放目录（默认脚本同目录的 `accounts/`）。目录里是本机登录凭据副本，建议放在只允许自己访问的位置 |
-| `WORKBUDDY_EXE` | 指定与加密凭据对应的客户端**可执行文件**；Windows 5.12.1+ 请指向 `versions/<版本>/WorkBuddy-app.exe`（旧版为 `WorkBuddy.exe`，AI 版为 `WorkBuddyAI.exe`），macOS 为 `.app/Contents/MacOS/` 内实际可执行文件。路径错误时直接报告，不静默回退 |
+| `WORKBUDDY_EXE` | 指定与加密凭据对应的客户端**可执行文件**；Windows 5.12.1+ 可直接指向安装根目录的 `WorkBuddy.exe`（自动解析到当前激活版本的 `WorkBuddy-app.exe`）或指定版本的 `WorkBuddy-app.exe`（旧版为 `WorkBuddy.exe`，AI 版为 `WorkBuddyAI.exe`），macOS 为 `.app/Contents/MacOS/` 内实际可执行文件。路径错误时直接报告，不静默回退 |
 | `WORKBUDDY_SIGNIN_LOG` | `silent` 模式下日志文件路径（默认 `signin.log`） |
 | `WORKBUDDY_SERVERCHAN_SENDKEY` | 可选：Server酱 Turbo / Server酱³ 的 SendKey；配置后，`auto` / `silent` 每次执行发送一条脱敏汇报 |
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行的网络请求时间预算。签到类命令默认 `420`（7 分钟）、上限 `540`；`silent-poll` / `silent-growth` 轮询默认 `180`、上限 `240`。**Windows 上须为正数且小于对应计划任务的 `ExecutionTimeLimit`**（macOS launchd 无此限制）。非法值、`≤0` 或超上限都会夹到安全值，并在输出里附 `config_warning` |
@@ -533,7 +537,7 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 | `signin.log` 里查不到轮询记录 | 正常——空跑（已签过 / Buddy 还在路上 / 今日名额已用完）默认不落盘。想逐轮查看就设 `WORKBUDDY_GROWTH_LOG_EMPTY=1` |
 | 轮询任务一直显示「今日旅行名额已用完」 | 服务端每日只放行一次派出，当天已派过就会这样，属正常。第二天自动恢复 |
 | 调试原始返回 | `python signin.py status` 或 `python signin.py all`。当 `claim` 或 `all` 收到处理中回执时，`http` 和 `body` 保留原始返回，`recheck` 记录回查结果 |
-| `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 该账号的凭据快照已过期或被服务端拒绝：重新登录它，再 `python signin.py bind <名字> --force` |
+| `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 该账号的凭据快照已过期或被服务端拒绝：重新登录它，再 `python signin.py bind <名字> --force`（切号时不要点客户端里的「退出登录」，否则会吊销旧快照令牌） |
 | `DEFERRED` / 多账号提示留到下一轮 | 时间预算不够再跑一个账号，属正常保护；账号数多时调大 `WORKBUDDY_BUDGET_SECONDS`（须小于计划任务时限） |
 | `DEFERRED` / 服务端正在处理同一笔领取 | 领取接口返回 HTTP 429、业务码 10001 和「请求处理中」提示，回查成功且显示仍未签到。脚本留到下一轮确认。回查出错时记录实际错误 |
 | `MISSING` / 凭据副本丢失 | `accounts/` 里的快照被删了：重新登录该账号后 `python signin.py bind <名字> --force` |

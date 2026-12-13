@@ -176,7 +176,7 @@ AUTH_REASONS = {
     "KEY_MISMATCH": "凭据与所选客户端的密钥不匹配，请用 WORKBUDDY_EXE 指定对应客户端",
     "DECRYPT_FAILED": "加密凭据认证失败，请检查客户端版本及凭据是否完整",
     "HELPER_TIMEOUT": "凭据处理超时，已停止子进程，请稍后重试",
-    "HELPER_PROTOCOL": "客户端凭据助手返回无效结果，请检查客户端和脚本版本",
+    "HELPER_PROTOCOL": "客户端凭据助手返回无效结果，请检查客户端、脚本版本及 WORKBUDDY_EXE 环境变量",
 }
 
 # Fixed code only in argv; the encrypted field travels over stdin. Build material
@@ -574,7 +574,7 @@ def find_workbuddy_runtime(edition=EDITION_CN):
         path = os.path.abspath(os.path.expanduser(override))
         if not os.path.isfile(path) or (os.name != "nt" and not os.access(path, os.X_OK)):
             raise AuthError("INVALID_RUNTIME_PATH")
-        return path
+        return _resolve_versioned_runtime(path) if sys.platform == "win32" else path
     home = os.path.expanduser("~")
     candidates = []
     if sys.platform == "win32":
@@ -3202,7 +3202,13 @@ def _run_one_account(action, auth_file, label=None, entry=None):
     # 只有具名账号（绑定过的）才带 uid 提示：没绑账号时输出与原来保持一致。
     out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     code, out, quiet, steps = _dispatch(action, headers, endpoint)
-    out = dict(out_entry, **out) if isinstance(out, dict) else out
+    if isinstance(out, dict):
+        out = dict(out_entry, **out)
+        if entry and (
+            out.get("result") == "AUTH_REJECTED" or out.get("growth_result") == "AUTH_REJECTED"
+        ) and isinstance(out.get("report"), str):
+            hint = ("signin.py bind %s --force" % label) if label else "bind --force"
+            out["report"] += "；若曾在客户端点击「退出登录」切号，旧快照令牌会被服务端吊销，请重新登录该账号后执行 %s" % hint
     return code, out, quiet, steps
 
 

@@ -1122,7 +1122,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/workbuddy-auto-signin.pl
         <div class="sec2__body">
       <div class="g-split">
         <div class="g-split__l">
-          <p class="g-split__p">桌面端同一时刻只保存一个账号的登录状态。脚本自己把凭据原样复制一份存进 accounts/，之后每次运行按顺序轮转，不用在客户端里来回切。</p>
+          <p class="g-split__p">桌面端同一时刻只保存一个账号的登录状态。脚本自己把凭据原样复制一份存进 accounts/，之后每次运行按顺序轮转，不用在客户端里来回切。绑定多个账号切号时，请先关闭客户端并移走本地凭据文件再登录下一个，避免点击「退出登录」导致旧快照令牌被服务端吊销。</p>
           <div class="g-mtags"><span>互不影响</span><span>同 UID 去重</span><span>按最近排序</span></div>
         </div>
         <div>
