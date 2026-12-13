@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="WorkBuddy 自动签到">
   <defs>
-    <radialGradient id="g" cx="28%" cy="12%" r="130%">
-      <stop offset="0" stop-color="#1D332C"/>
-      <stop offset=".62" stop-color="#0C1714"/>
-      <stop offset="1" stop-color="#0A1210"/>
+    <linearGradient id="bg" x1="12%" y1="6%" x2="88%" y2="96%">
+      <stop offset="0" stop-color="#4F95FF"/>
+      <stop offset=".52" stop-color="#2563EB"/>
+      <stop offset="1" stop-color="#1A45C2"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="24%" cy="16%" r="65%">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <rect width="48" height="48" rx="12" fill="url(#g)"/>
-  <rect x=".5" y=".5" width="47" height="47" rx="11.5" fill="none" stroke="#fff" stroke-opacity=".1"/>
-  <path d="M8.4 14.4 17 33.6 24 20.8 31 33.6 39.6 14.4" fill="none" stroke="#96EBCE" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect width="48" height="48" rx="13" fill="url(#bg)"/>
+  <rect width="48" height="48" rx="13" fill="url(#glow)"/>
+  <rect x=".75" y=".75" width="46.5" height="46.5" rx="12.25" fill="none" stroke="#FFFFFF" stroke-opacity=".26" stroke-width="1.5"/>
+  <!-- W 曲线自然延伸为签到对勾 -->
+  <path d="M9.5 18.5 14.8 32.2 21.2 20.6 26.8 32.2 37.8 14.6" fill="none" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- 右上角暖阳金积分星芒 -->
+  <path d="M36.8 8.2 38 11.4 41.2 12.6 38 13.8 36.8 17 35.6 13.8 32.4 12.6 35.6 11.4Z" fill="#FDE047"/>
 </svg>
