@@ -335,7 +335,7 @@ python signin.py accounts
 ```
 
 > [!WARNING]
-> **切号绑定时不要点击客户端的「退出登录」**——主动退出登录会通知服务端直接吊销当前会话令牌，导致刚绑定的账号 A 快照立刻报 `401 (AUTH_REJECTED)`。先完全关闭客户端再移走/删除本地 `workbuddy-desktop.info` 后重新登录，可避免触发注销接口。
+> **切号绑定时不要点击客户端的「退出登录」**——主动退出登录会通知服务端直接吊销当前会话令牌，导致刚绑定的账号 A 快照立刻报 `401 (AUTH_REJECTED)`。先完全关闭客户端再移走/删除本地 `workbuddy-desktop.info`（5.13.1+ 位于 `~/.workbuddy/auth/workbuddy-desktop.info`，旧版位于 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`）后重新登录，可避免触发注销接口。
 
 输出类似：
 
@@ -424,6 +424,8 @@ python signin.py bind <名字> --force
 在 Linux 上，脚本从 XDG 数据目录（默认 `~/.local/share`）查找 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info`，运行时默认使用 `/opt/WorkBuddy/workbuddy`。桌面版和 CodeBuddy CLI 的凭据同时存在时默认用 CLI。`WORKBUDDY_AUTH_FILE` 可用来选择桌面版凭据，`WORKBUDDY_EXE` 可指定自定义安装的可执行文件。
 
 Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现客户端。只有默认目录找不到时，才读取当前用户和本机的 32/64 位卸载注册条目，支持自定义安装目录、带空格或逗号的路径。注册表权限不足或条目失效会跳过；未登记的安装仍可用 `WORKBUDDY_EXE` 指定路径。注册表探测只读取信息，不修改注册表，也不执行卸载命令。
+
+自 **WorkBuddy 5.13.1** 起，桌面端凭据迁移至 `~/.workbuddy/auth/workbuddy-desktop.info`（迁移后旧路径 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info` 仍会保留但不再生效）。脚本优先探测新路径，旧版或未迁移环境自动回退旧路径。
 
 自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现优先从 `activation.record` 读取激活版本，再在对应目录寻找固定名称的客户端主程序（激活记录缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；Windows 下 `WORKBUDDY_EXE` 指向安装根目录的 `WorkBuddy.exe` 时也会自动解析到当前激活版本的 `WorkBuddy-app.exe`，若直接指向具体版本的 `WorkBuddy-app.exe` 则原样保留。
 
