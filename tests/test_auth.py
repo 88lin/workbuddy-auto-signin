@@ -347,6 +347,24 @@ class AuthTests(unittest.TestCase):
             with patch("os.path.exists", side_effect=lambda path: path == expected):
                 self.assertEqual(signin.find_auth_file()[0], expected)
 
+    def test_migrated_workbuddy_auth_path_takes_priority_over_legacy(self):
+        home = Path(self.temp.name)
+        local = home / "AppData" / "Local"
+        migrated = home / ".workbuddy" / "auth" / "workbuddy-desktop.info"
+        legacy = local / signin.AUTH_BASENAME
+        migrated_ai = home / ".workbuddy" / "auth" / "workbuddy-desktop-ai.info"
+        legacy_ai = local / signin.AI_AUTH_BASENAME
+        env = {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(local)}
+        with patch.dict(os.environ, env), patch("os.path.expanduser", return_value=str(home)):
+            both = {str(migrated), str(legacy)}
+            with patch("os.path.exists", side_effect=lambda path: path in both):
+                self.assertEqual(signin.find_auth_file()[0], str(migrated))
+            with patch("os.path.exists", side_effect=lambda path: path == str(legacy)):
+                self.assertEqual(signin.find_auth_file()[0], str(legacy))
+            both_ai = {str(migrated_ai), str(legacy_ai)}
+            with patch("os.path.exists", side_effect=lambda path: path in both_ai):
+                self.assertEqual(signin.find_auth_file()[0], str(migrated_ai))
+
 
 @unittest.skipUnless(NODE, "Node is needed only to test the embedded helper")
 class HelperTests(unittest.TestCase):

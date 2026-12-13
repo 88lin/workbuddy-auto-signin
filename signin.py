@@ -815,19 +815,19 @@ def find_auth_file():
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    new_auth_dir = os.path.join(home, ".workbuddy", "auth")
     candidates = [
-        os.path.join(local, AUTH_BASENAME),                                  # Windows 桌面端
-        os.path.join(local, AI_AUTH_BASENAME),                               # Windows 桌面端（AI 版）
-        os.path.join(local, CLI_AUTH_BASENAME),                              # Windows CodeBuddy CLI / 插件
-        os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端
-        os.path.join(xdg_data, CLI_AUTH_BASENAME),                           # Linux CodeBuddy CLI
+        os.path.join(new_auth_dir, "workbuddy-desktop.info"),                 # 5.13.1+ 桌面端（迁移后新位置）
+        os.path.join(local, AUTH_BASENAME),                                   # Windows 桌面端（旧位置）
+        os.path.join(new_auth_dir, "workbuddy-desktop-ai.info"),              # 5.13.1+ 桌面端（AI 版）
+        os.path.join(local, AI_AUTH_BASENAME),                                # Windows 桌面端（AI 版，旧位置）
+        os.path.join(local, CLI_AUTH_BASENAME),                               # Windows CodeBuddy CLI / 插件
+        os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端（旧位置）
+        os.path.join(xdg_data, CLI_AUTH_BASENAME),                            # Linux CodeBuddy CLI
     ]
     if sys.platform == "linux":
-        candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端
-    candidates.extend([
-        os.path.join(home, ".config", AUTH_BASENAME),                        # Linux（旧猜测，保留）
-        os.path.join(home, ".workbuddy", "auth", "workbuddy-desktop.info"),  # 兜底
-    ])
+        candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端（旧位置）
+    candidates.append(os.path.join(home, ".config", AUTH_BASENAME))           # Linux（旧猜测，保留）
     for c in candidates:
         if os.path.exists(c):
             return c, candidates
