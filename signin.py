@@ -87,6 +87,8 @@ AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth", "wo
 AI_AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop-ai.info")
 AI_DOMAIN = "www.workbuddy.ai"
 AI_ENDPOINT = "https://www.workbuddy.ai"
+CODEBUDDY_DOMAIN = "www.codebuddy.ai"
+CODEBUDDY_ENDPOINT = "https://" + CODEBUDDY_DOMAIN
 EDITION_CN = "cn"
 EDITION_AI = "ai"
 RUNTIME_LAYOUTS = {
@@ -324,11 +326,18 @@ def _session_edition(session):
     return EDITION_CN
 
 
+def _default_endpoint(session):
+    # CLI 国际站不一定写 endpoint。仅匹配已知域名，不从凭据拼接任意 URL。
+    domain = (session.get("auth") or {}).get("domain")
+    if isinstance(domain, str) and domain.casefold() == CODEBUDDY_DOMAIN:
+        return CODEBUDDY_ENDPOINT
+    return AI_ENDPOINT if _session_edition(session) == EDITION_AI else DEFAULT_ENDPOINT
+
+
 def session_endpoint(session):
     """会话实际使用的服务地址：显式 endpoint 优先；缺省时按客户端版本取默认值。"""
     auth = session.get("auth") or {}
-    default = AI_ENDPOINT if _session_edition(session) == EDITION_AI else DEFAULT_ENDPOINT
-    return (auth.get("endpoint") or default).rstrip("/")
+    return (auth.get("endpoint") or _default_endpoint(session)).rstrip("/")
 
 
 def _validate_session(session):
@@ -350,7 +359,7 @@ def _validate_session(session):
                 raise AuthError("INVALID_FORMAT")
     endpoint = session["auth"].get("endpoint")
     if endpoint in (None, ""):
-        endpoint = AI_ENDPOINT if _session_edition(session) == EDITION_AI else DEFAULT_ENDPOINT
+        endpoint = _default_endpoint(session)
     if not isinstance(endpoint, str) or re.search(r"[\s\x00-\x1f\x7f]", endpoint):
         raise AuthError("INVALID_FORMAT")
     try:

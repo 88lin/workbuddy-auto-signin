@@ -41,6 +41,19 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(signin.session_endpoint(ai_session(domain="WWW.WorkBuddy.AI")),
                          "https://www.workbuddy.ai")
 
+    def test_codebuddy_international_domain(self):
+        for domain in ("www.codebuddy.ai", "WWW.CodeBuddy.AI"):
+            session = cn_session(domain=domain)
+            signin._validate_session(session)
+            self.assertEqual(signin.session_endpoint(session), "https://www.codebuddy.ai")
+            self.assertEqual(signin.build_headers(session)["X-Domain"], domain)
+
+    def test_codebuddy_endpoint_override_and_exact_domain(self):
+        explicit = cn_session(domain="www.codebuddy.ai", endpoint=signin.DEFAULT_ENDPOINT + "/")
+        self.assertEqual(signin.session_endpoint(explicit), signin.DEFAULT_ENDPOINT)
+        other = cn_session(domain="www.codebuddy.ai.example.org")
+        self.assertEqual(signin.session_endpoint(other), signin.DEFAULT_ENDPOINT)
+
     def test_domestic_default_is_unchanged(self):
         self.assertEqual(signin.session_endpoint(cn_session()), signin.DEFAULT_ENDPOINT)
         no_domain = cn_session()
