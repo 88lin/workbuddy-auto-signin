@@ -170,7 +170,7 @@ TOKEN_LIMIT = 32768
 _sensitive_values = set()
 AUTH_REASONS = {
     "INVALID_FORMAT": "登录凭据格式无效，请检查凭据来源和客户端版本",
-    "UID_MISMATCH": "凭据与绑定账号的身份不一致，请重新登录该账号后执行 bind <账号名> --force",
+    "UID_MISMATCH": "本机当前登录的不是该账号（凭据身份与绑定账号不一致）；请在客户端登录该账号后重跑，不要对未登录的账号执行 bind --force",
     "UNSUPPORTED_ENVELOPE": "尚不支持此加密凭据格式，请更新脚本；重新登录不会改变加密格式",
     "RUNTIME_NOT_FOUND": "未找到 WorkBuddy 客户端，请用 WORKBUDDY_EXE 指定其可执行文件",
     "INVALID_RUNTIME_PATH": "WORKBUDDY_EXE 不是可用的可执行文件，请核对路径",
@@ -811,16 +811,8 @@ def _budget_slice(seconds):
     _budget_seconds = max(0.0, float(seconds))
 
 
-def find_auth_file():
-    """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
-
-    返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
-    供 NO_AUTH 报错时显示，避免与代码实现漂移。
-    """
-    override = os.environ.get("WORKBUDDY_AUTH_FILE")
-    if override:
-        # 环境变量优先，但文件不存在时单独报告，不给无关建议
-        return (override if os.path.exists(override) else None), [override]
+def _auth_file_candidates():
+    """所有可能的凭据文件路径（按探测优先级）。find_auth_file 与快照自动续用共用。"""
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
@@ -837,6 +829,20 @@ def find_auth_file():
     if sys.platform == "linux":
         candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端（旧位置）
     candidates.append(os.path.join(home, ".config", AUTH_BASENAME))           # Linux（旧猜测，保留）
+    return candidates
+
+
+def find_auth_file():
+    """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
+
+    返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
+    供 NO_AUTH 报错时显示，避免与代码实现漂移。
+    """
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    if override:
+        # 环境变量优先，但文件不存在时单独报告，不给无关建议
+        return (override if os.path.exists(override) else None), [override]
+    candidates = _auth_file_candidates()
     for c in candidates:
         if os.path.exists(c):
             return c, candidates
@@ -1234,6 +1240,37 @@ def _session_expired(session):
     return None
 
 
+def _fresh_session_for_uid(uid, exclude_path=None):
+    """在本机所有凭据文件里找一份 uid 匹配、未过期的会话，供过期快照自动续用。
+
+    多账号快照是 bind 时的静态副本，令牌到期后即使客户端已经重新登录同一账号，
+    旧快照仍会报 EXPIRED。这里在快照过期时按 uid 找一份本机当前有效的登录态，
+    让「重新登录即生效」，不必再手动 bind --force。只读取、不写盘、不打印令牌。
+    """
+    if not uid:
+        return None
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    paths = [override] if override else _auth_file_candidates()
+    exclude_key = os.path.normcase(os.path.abspath(exclude_path)) if exclude_path else None
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        if exclude_key and os.path.normcase(os.path.abspath(path)) == exclude_key:
+            continue
+        try:
+            session = load_session(path)
+            _validate_session(session)
+            _token_format(session["auth"]["accessToken"])
+        except (OSError, ValueError, UnicodeError, AuthError):
+            continue
+        if session["account"].get("uid") != uid:
+            continue
+        if _session_expired(session) is not None:
+            continue
+        return path, session
+    return None
+
+
 def bind_account(name, source=None, force=False):
     """把一份登录凭据绑定为账号快照；返回可汇报的摘要（绝不含令牌）。"""
     if not _valid_account_name(name):
@@ -1273,7 +1310,10 @@ def bind_account(name, source=None, force=False):
     with _registry_lock():
         registry = load_registry()
         previous = None
+        uid_owner = None  # 当前登录身份已绑定的另一个账号名（若有）
         for other in registry["accounts"]:
+            if other["uid"] == uid and other["name"] != name:
+                uid_owner = other["name"]
             if other["name"] == name:
                 previous = other
                 if not force:
@@ -1289,6 +1329,17 @@ def bind_account(name, source=None, force=False):
                     os.path.normcase(os.path.abspath(credential_path(other))) == target_key:
                 raise AccountsError("ERROR", "账号「%s」的凭据文件与新账号冲突，请先解绑它"
                                     % other["name"])
+
+        # 用当前登录身份覆盖一个「原本绑着另一个 uid」的账号名，是最危险的误操作：
+        # 客户端一次只登录一个账号，若对多个账号名这样做，会把它们全变成同一身份，
+        # 轮转去重后只剩一个在跑。要刷新某账号的凭据，必须先登录该账号本人。
+        # 注意：这不影响「同一 uid 新建别名」——那种情况 previous 为空。
+        if (previous is not None and previous.get("uid")
+                and previous["uid"] != uid and uid_owner is not None):
+            raise AccountsError("ERROR",
+                                "当前登录身份（uid %s）已绑定为「%s」，不能用它覆盖「%s」原绑定的"
+                                "身份（uid %s）。请先在该客户端登录「%s」本人，再执行 bind %s --force"
+                                % (uid[:8], uid_owner, name, previous["uid"][:8], name, name))
 
         entry = _account_entry({
             "name": name, "uid": uid, "endpoint": endpoint, "credential": credential,
@@ -3191,17 +3242,35 @@ def _run_one_account(action, auth_file, label=None, entry=None):
 
     try:
         _validate_session(session)
-        if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
-            raise AuthError("UID_MISMATCH")
         if action == "doctor":
+            # doctor 是诊断命令，保持原有行为：先校验身份，不自动续用。
+            if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+                raise AuthError("UID_MISMATCH")
             return 0, run_doctor(session), False, []
         # 过期预判只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
         expired = _session_expired(session) if entry else None
-        if expired:
-            hint = ("signin.py bind %s --force" % label) if label else "bind --force"
-            return 1, {"result": "EXPIRED", "needs_attention": True,
-                       "report": "该账号的登录凭据已于 %s 过期，请重新登录该账号后执行 %s"
-                                 % (expired, hint)}, False, []
+        # 快照的 uid 与账号不符，或快照已过期：都可能是快照被覆盖/过期，
+        # 而账号本身已经在客户端重新登录过。按账号应有的 uid 找一份本机当前
+        # 有效凭据来续用（只读、不写盘）。找不到再按原来的报错处理。
+        want_uid = entry.get("uid") if entry else session["account"].get("uid")
+        uid_mismatch = bool(entry and entry.get("uid")
+                            and session["account"].get("uid") != entry["uid"])
+        if entry and (expired or uid_mismatch):
+            refreshed = _fresh_session_for_uid(want_uid, exclude_path=auth_file)
+            if refreshed:
+                session = refreshed[1]
+            elif uid_mismatch:
+                # 本机当前登录的是别的账号：不要拿错账号的凭据去签到，
+                # 也不要提示 bind --force（那正是把多个账号绑成同一身份的元凶）。
+                raise AuthError("UID_MISMATCH")
+            else:
+                hint = ("signin.py bind %s --force" % label) if label else "bind --force"
+                return 1, {"result": "EXPIRED", "needs_attention": True,
+                           "report": "该账号的登录凭据已于 %s 过期，且本机未找到该账号更新后的登录态；"
+                                     "请在客户端重新登录该账号后重跑（旧快照可用 bind %s --force 刷新，"
+                                     "但务必先登录对应的账号）" % (expired, hint)}, False, []
+        if entry and entry.get("uid") and session["account"].get("uid") != entry["uid"]:
+            raise AuthError("UID_MISMATCH")
         session = resolve_session(session)
         headers = build_headers(session)
     except AuthError as e:

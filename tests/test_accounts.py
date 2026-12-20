@@ -137,6 +137,21 @@ class BindTests(AccountTestCase):
         self.bind("home", force=True)
         self.assertEqual(len(signin.load_registry()["accounts"]), 2)
 
+    def test_force_cannot_overwrite_another_named_account_with_current_identity(self):
+        # 事故复现：客户端当前登录 UID_A（已绑 "work"），却想 force 覆盖
+        # 原本属于 UID_B 的 "home"。必须拒绝，否则会把两个账号绑成同一身份。
+        self.bind("work", credential(uid=UID_A))          # work = UID_A
+        self.write_client(credential(uid=UID_B))          # 客户端登录 UID_B
+        self.bind("home", credential(uid=UID_B))          # home = UID_B
+        # 现在客户端切回 UID_A，试图覆盖 home（UID_B）
+        self.write_client(credential(uid=UID_A))
+        with self.assertRaises(signin.AccountsError) as ctx:
+            self.bind("home", force=True)
+        self.assertIn("已绑定为", str(ctx.exception))
+        # 两个账号的身份都没被改动
+        self.assertEqual(signin.find_account("home")["uid"], UID_B)
+        self.assertEqual(signin.find_account("work")["uid"], UID_A)
+
     def test_bind_rejects_unusable_credentials(self):
         missing = self.root / "missing.info"
         cases = [
