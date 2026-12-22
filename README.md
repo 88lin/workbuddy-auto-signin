@@ -461,7 +461,10 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 | `WORKBUDDY_ACCOUNTS_DIR` | 多账号清单与凭据副本的存放目录（默认脚本同目录的 `accounts/`）。目录里是本机登录凭据副本，建议放在只允许自己访问的位置 |
 | `WORKBUDDY_EXE` | 指定与加密凭据对应的客户端**可执行文件**；Windows 5.12.1+ 可直接指向安装根目录的 `WorkBuddy.exe`（自动解析到当前激活版本的 `WorkBuddy-app.exe`）或指定版本的 `WorkBuddy-app.exe`（旧版为 `WorkBuddy.exe`，AI 版为 `WorkBuddyAI.exe`），macOS 为 `.app/Contents/MacOS/` 内实际可执行文件。路径错误时直接报告，不静默回退 |
 | `WORKBUDDY_SIGNIN_LOG` | `silent` 模式下日志文件路径（默认 `signin.log`） |
+| `WORKBUDDY_ENV_FILE` | 自定义 `.env` 文件路径（默认读取脚本同目录的 `.env`，见「使用 `.env` 配置」） |
 | `WORKBUDDY_SERVERCHAN_SENDKEY` | 可选：Server酱 Turbo / Server酱³ 的 SendKey；配置后，`auto` / `silent` 每次执行发送一条脱敏汇报 |
+| `WORKBUDDY_FEISHU_WEBHOOK` | 可选：飞书（Lark）自定义机器人 Webhook 地址；配置后，`auto` / `silent` 每次执行发送一条脱敏汇报 |
+| `WORKBUDDY_FEISHU_SECRET` | 可选：飞书自定义机器人开启「签名校验」时的密钥，配合 `WORKBUDDY_FEISHU_WEBHOOK` 使用 |
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行的网络请求时间预算。签到类命令默认 `420`（7 分钟）、上限 `540`；`silent-poll` / `silent-growth` 轮询默认 `180`、上限 `240`。**Windows 上须为正数且小于对应计划任务的 `ExecutionTimeLimit`**（macOS launchd 无此限制）。非法值、`≤0` 或超上限都会夹到安全值，并在输出里附 `config_warning` |
 | `WORKBUDDY_GROWTH_LOG_EMPTY` | 设为 `1`（或 `true`/`yes`/`on`）时，`silent-poll` 连空跑也写日志；默认只在领到东西或出错时记录 |
 | `WORKBUDDY_CAMPAIGN_CODES` | 可选：逗号分隔的官方 `portal/activity/tasks` 活动码列表；未设时自动扫描横幅关联与内置活动码 |
@@ -474,6 +477,21 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 > 若你要调整某个任务的 `ExecutionTimeLimit`，须同步改 `signin.py` 顶部对应的 `MAX_BUDGET_SECONDS` / `POLL_MAX_BUDGET_SECONDS`（分别对应签到任务与轮询任务）。
 >
 > macOS 的 launchd **没有** `ExecutionTimeLimit` 这类外部时限，不会把跑久了的任务强杀，所以上面的上限只是 Windows 侧的约束；macOS 上脚本内置的时间预算就是唯一的兜底，保持默认即可。
+
+### 使用 `.env` 配置（可选）
+
+不想把变量写进 shell 配置或计划任务，可以在 `signin.py` 同目录创建一个 `.env` 文件（格式可参考仓库里的 `.env.example`）：
+
+```dotenv
+WORKBUDDY_FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/...
+WORKBUDDY_FEISHU_SECRET=...
+WORKBUDDY_SERVERCHAN_SENDKEY=...
+```
+
+- 脚本启动时自动读取，支持 `#` 注释、空行、`export KEY=VALUE`、单/双引号包裹的值
+- 已存在的环境变量优先，不会被 `.env` 覆盖；`WORKBUDDY_ENV_FILE` 可指定其他路径
+- `.env` 可能包含 Webhook / SendKey 等敏感信息，仓库已忽略默认 `.env`；如指定其他配置文件路径，请确保该文件也不会被 Git 提交
+- 读取失败或格式异常会静默跳过，不影响签到主流程
 
 ---
 
@@ -500,6 +518,43 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 - 每次执行发送一次，不做跨次去重。重复运行或用 `auto` 做成长轮询会增加消息数，请按渠道额度安排频率。
 - 发送内容取自脱敏后的 `report`，可能含账号别名；不发送完整接口响应或认证请求头。SendKey 应保存在本机配置中，不要提交到仓库。
 - 推送请求的超时为 5 秒，不重试。失败时在本地输出或日志里附 `notification_warning`，签到结果和退出码保持原有含义。
+
+---
+
+## 📲 可选：飞书每日签到通知
+
+不想额外注册 Server酱，也可以直接把**飞书自定义机器人**的 Webhook 配到运行环境里，签到汇报会以文本消息发到机器人所在的群。无需安装额外 Python 包，脚本仍可单文件部署。
+
+1. 飞书群设置 → 群机器人 → 添加机器人 → **自定义机器人**，复制 Webhook 地址（`https://open.feishu.cn/open-apis/bot/v2/hook/...`）；
+2. 如果机器人开启了「签名校验」，同时复制签名密钥；
+3. 配置到环境变量或脚本同目录的 `.env` 文件后运行 `signin.py auto`：
+
+```bash
+export WORKBUDDY_FEISHU_WEBHOOK='替换为你的 Webhook 地址'
+export WORKBUDDY_FEISHU_SECRET='替换为你的签名密钥'   # 未开启签名校验可不设
+python3 /你的路径/workbuddy-auto-signin/signin.py auto
+```
+
+如果不想写全局环境变量，把这两行写进 `signin.py` 同目录的 `.env` 即可（详见「使用 `.env` 配置」）：
+
+```dotenv
+WORKBUDDY_FEISHU_WEBHOOK=替换为你的Webhook地址
+WORKBUDDY_FEISHU_SECRET=替换为你的签名密钥
+```
+
+cron 里同样可以直接写在任务行前：
+
+```cron
+WORKBUDDY_FEISHU_WEBHOOK=替换为你的Webhook地址
+5 0 * * * /usr/bin/python3 /你的路径/workbuddy-auto-signin/signin.py silent
+```
+
+- 不配置 Webhook 时不发送通知；`WORKBUDDY_FEISHU_SECRET` 仅在机器人开启签名校验时需要
+- 与 Server酱通知互不冲突：两者都配置时都会发送
+- 仅 `auto` / `silent` 发送：成功、已签过、无活动或失败都会汇报；多账号轮转后汇总成一条；普通轮询、查询、自检和账号管理命令不推送
+- 发送内容取自脱敏后的 `report`，可能含账号别名；不发送完整接口响应或认证请求头
+- 推送请求超时为 5 秒，不重试。失败时在本地输出或日志里附 `notification_warning`，签到结果和退出码保持原有含义
+- Webhook 与密钥应保存在本机配置中，不要提交到仓库；国际版 Lark 的 `https://open.larksuite.com/open-apis/bot/v2/hook/...` 同样支持
 
 ---
 
