@@ -55,6 +55,7 @@ WORKBUDDY_AUTH_FILE 指定。任何模式下都不会打印令牌，可安全分
 
 import base64
 import hashlib
+import hmac
 import json
 import math
 import ntpath
@@ -1883,6 +1884,82 @@ def _env_flag(name):
     return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+_DOTENV_PATH_KEYS = frozenset({
+    "WORKBUDDY_AUTH_FILE", "WORKBUDDY_ACCOUNTS_DIR", "WORKBUDDY_EXE",
+    "WORKBUDDY_SIGNIN_LOG",
+})
+_DOTENV_KEYS = _DOTENV_PATH_KEYS | {
+    "WORKBUDDY_BUDGET_SECONDS", "WORKBUDDY_GROWTH_LOG_EMPTY",
+    "WORKBUDDY_CAMPAIGN_CODES", "WORKBUDDY_SERVERCHAN_SENDKEY",
+    "WORKBUDDY_FEISHU_WEBHOOK", "WORKBUDDY_FEISHU_SECRET",
+}
+
+
+def _parse_dotenv(text):
+    """解析 .env 文本，返回 [(key, value)]；非法行跳过，绝不抛异常。"""
+    items = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            continue
+        if value.lstrip().startswith(("'", '"')):
+            # 引号内的 # 属于值；闭合引号之后只允许空白或注释。
+            match = re.fullmatch(r"""(?:"((?:\\.|[^"\\])*)"|'([^']*)')\s*(?:#.*)?""", value.lstrip())
+            if not match:
+                continue
+            if match.group(1) is None:
+                value = match.group(2)
+            elif key in _DOTENV_PATH_KEYS:
+                # Windows 路径里的 \t、\n 等是目录名的一部分。
+                value = match.group(1)
+            else:
+                escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+                value = re.sub(r"\\(.)", lambda m: escapes.get(m.group(1), m.group(0)), match.group(1))
+        else:
+            # 去掉空白前先区分 KEY= # 注释 和 KEY=#字面值。
+            value = re.split(r"\s#", value, maxsplit=1)[0].strip()
+        items.append((key, value))
+    return items
+
+
+def _load_dotenv(path=None):
+    """加载脚本同目录的 .env（或 WORKBUDDY_ENV_FILE 指定的文件）到环境变量。
+
+    已存在的环境变量优先，不会被 .env 覆盖。文件缺失、不可读或编码异常一律静默忽略；
+    文件内容（可能含 Webhook / SendKey）绝不打印。返回加载的路径，未加载返回 None。
+    """
+    if path is None:
+        path = (os.environ.get("WORKBUDDY_ENV_FILE") or "").strip()
+        if not path:
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(65537)
+        if len(data) > 65536:
+            return None
+        text = data.decode("utf-8-sig")
+    except (OSError, ValueError):
+        return None
+    for key, value in _parse_dotenv(text):
+        # Windows 上的部分 Python 3.10 版本允许把含 NUL 的字符串写入 os.environ。
+        if key not in _DOTENV_KEYS or key in os.environ or "\x00" in value:
+            continue
+        try:
+            os.environ[key] = value
+        except (OSError, ValueError):
+            # 无法写入环境的非法值不应阻断签到或其余有效配置。
+            continue
+    return path
+
+
 def _client_token(prefix="u"):
     """活动接口（抽奖/连登兑换）要求的防重放 token。
 
@@ -1941,19 +2018,39 @@ def _dumps(out):
         return repr(out)
 
 
-def _redact(text):
-    for value in sorted(_sensitive_values, key=len, reverse=True):
-        text = text.replace(value, "[REDACTED]")
-        escaped = json.dumps(value, ensure_ascii=False)[1:-1]
-        if escaped != value:
-            text = text.replace(escaped, "[REDACTED]")
-    return text
+def _redact_output(out):
+    """只替换字符串值，避免把 JSON 的键、数字和布尔值一起改掉。"""
+    secrets = set(_sensitive_values)
+    for name in ("WORKBUDDY_SERVERCHAN_SENDKEY", "WORKBUDDY_FEISHU_WEBHOOK",
+                 "WORKBUDDY_FEISHU_SECRET"):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            secrets.add(value)
+    if not secrets:
+        return out
+    secrets.update(json.dumps(s, ensure_ascii=False)[1:-1] for s in tuple(secrets))
+    ordered = sorted(secrets, key=len, reverse=True)
+
+    def redact(value):
+        if isinstance(value, dict):
+            return {key: redact(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [redact(item) for item in value]
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        text = str(value)
+        for secret in ordered:
+            text = text.replace(secret, "[REDACTED]")
+        return text
+
+    try:
+        return redact(out)
+    except Exception:
+        return {"result": "ERROR", "needs_attention": True, "report": "汇报内容脱敏失败"}
 
 
 def _serverchan_notify(report):
     key = (os.environ.get("WORKBUDDY_SERVERCHAN_SENDKEY") or "").strip()
-    if key:
-        _sensitive_values.add(key)
     if not key or not isinstance(report, str) or not report.strip():
         return None
     try:
@@ -1971,7 +2068,7 @@ def _serverchan_notify(report):
             return "Server酱 SendKey 格式无效，请检查配置"
         request = urllib.request.Request(
             url, method="POST",
-            data=_dumps({"title": "WorkBuddy 每日签到", "desp": _redact(report)}).encode("utf-8"),
+            data=_dumps({"title": "WorkBuddy 每日签到", "desp": report}).encode("utf-8"),
             headers={"Content-Type": "application/json;charset=utf-8"},
         )
         with urllib.request.urlopen(request, timeout=5) as response:
@@ -1982,6 +2079,53 @@ def _serverchan_notify(report):
     except Exception:
         pass  # 第三方错误可能带 SendKey，只返回固定提示。
     return "Server酱推送失败，请检查网络、额度及 SendKey 配置"
+
+
+def _feishu_sign(timestamp, secret):
+    """飞书自定义机器人签名：timestamp + "\\n" + secret 作为 HMAC-SHA256 密钥，对空消息签名。"""
+    string_to_sign = "%s\n%s" % (timestamp, secret)
+    digest = hmac.new(string_to_sign.encode("utf-8"), digestmod=hashlib.sha256).digest()
+    return base64.b64encode(digest).decode("utf-8")
+
+
+def _feishu_notify(report):
+    webhook = (os.environ.get("WORKBUDDY_FEISHU_WEBHOOK") or "").strip()
+    secret = (os.environ.get("WORKBUDDY_FEISHU_SECRET") or "").strip()
+    if not webhook or not isinstance(report, str) or not report.strip():
+        return None
+    try:
+        if len(webhook) > 512 or re.search(r"[\s\x00-\x1f\x7f]", webhook):
+            return "飞书 Webhook 格式无效，请检查配置"
+        parsed = urllib.parse.urlsplit(webhook)
+        if (parsed.scheme != "https"
+                or (parsed.hostname or "").casefold() not in ("open.feishu.cn", "open.larksuite.com")
+                or not parsed.path.startswith("/open-apis/bot/v2/hook/")
+                or not parsed.path[len("/open-apis/bot/v2/hook/"):].strip("/")
+                or parsed.query or parsed.fragment):
+            return "飞书 Webhook 格式无效，请检查配置"
+        if secret and (len(secret) > 256 or re.search(r"[\s\x00-\x1f\x7f]", secret)):
+            return "飞书 Secret 格式无效，请检查配置"
+        payload = {
+            "msg_type": "text",
+            "content": {"text": "WorkBuddy 每日签到\n%s" % report},
+        }
+        if secret:
+            timestamp = str(int(time.time()))
+            payload["timestamp"] = timestamp
+            payload["sign"] = _feishu_sign(timestamp, secret)
+        request = urllib.request.Request(
+            webhook, method="POST",
+            data=_dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json;charset=utf-8"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = json.loads(response.read(8192).decode("utf-8"))
+            code = body.get("code", body.get("StatusCode")) if isinstance(body, dict) else None
+            if 200 <= response.status < 300 and type(code) is int and code == 0:
+                return None
+    except Exception:
+        pass  # 第三方错误可能带 Webhook/Secret，只返回固定提示。
+    return "飞书推送失败，请检查网络及 Webhook / Secret 配置"
 
 
 def emit(out, action):
@@ -2010,11 +2154,17 @@ def emit(out, action):
             )
     if _config_warning and isinstance(out, dict):
         out = dict(out, config_warning=_config_warning)
+    out = _redact_output(out)
     if isinstance(out, dict) and action in ("auto", "silent"):
-        warning = _serverchan_notify(out.get("report"))
-        if warning:
-            out["notification_warning"] = warning
-    payload = _redact(_dumps(out))
+        warnings = [
+            warning for warning in (
+                _serverchan_notify(out.get("report")),
+                _feishu_notify(out.get("report")),
+            ) if warning
+        ]
+        if warnings:
+            out["notification_warning"] = "；".join(warnings)
+    payload = _dumps(out)
     is_error = isinstance(out, dict) and out.get("result") == "ERROR"
     if not str(action).startswith("silent"):
         try:
@@ -3076,6 +3226,7 @@ def _parse_argv(argv):
 
 def main(argv=None):
     """薄壳：只负责取命令 + 兜住一切异常，保证 silent 模式下结果必定落盘。"""
+    _load_dotenv()
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         action, account, source, force = _parse_argv(args)

@@ -9,3 +9,6 @@ signin.log
 qoder_signin.log
 # 多账号凭据快照：本机登录凭据副本，绝不能提交
 accounts/
+
+# 本地通知配置可能包含 Webhook、Secret 和 SendKey
+.env
