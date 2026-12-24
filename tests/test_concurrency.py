@@ -36,6 +36,9 @@ class IsolatedTestCase(unittest.TestCase):
             "WORKBUDDY_SIGNIN_LOG": str(self.log_path),
             "WORKBUDDY_BUDGET_SECONDS": "",
             "WORKBUDDY_SERVERCHAN_SENDKEY": "",
+            "WORKBUDDY_FEISHU_WEBHOOK": "",
+            "WORKBUDDY_FEISHU_SECRET": "",
+            "WORKBUDDY_ENV_FILE": str(Path(self.temp.name) / ".env"),
         })
         self.environment.start()
         self.addCleanup(self.environment.stop)
@@ -318,7 +321,9 @@ class ForbiddenStepTests(IsolatedTestCase):
                 patch.object(signin, "post", side_effect=self.replies(
                     (200, NOT_CHECKED), (200, {"credit": 100}), (200, CHECKED))), \
                 patch.object(signin, "get", return_value=(403, {})):
-            code = signin.main(["silent"])
+            with patch.object(signin.urllib.request, "urlopen") as notify:
+                code = signin.main(["silent"])
+            notify.assert_not_called()
         out = self.last_log_row()
         self.assertEqual((code, out["result"], out["credit"]), (1, "CLAIMED", 100))
         self.assertEqual(out["growth_result"], "FORBIDDEN")

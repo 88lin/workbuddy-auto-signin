@@ -1871,6 +1871,17 @@ def _env_flag(name):
     return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+_DOTENV_PATH_KEYS = frozenset({
+    "WORKBUDDY_AUTH_FILE", "WORKBUDDY_ACCOUNTS_DIR", "WORKBUDDY_EXE",
+    "WORKBUDDY_SIGNIN_LOG",
+})
+_DOTENV_KEYS = _DOTENV_PATH_KEYS | {
+    "WORKBUDDY_BUDGET_SECONDS", "WORKBUDDY_GROWTH_LOG_EMPTY",
+    "WORKBUDDY_CAMPAIGN_CODES", "WORKBUDDY_SERVERCHAN_SENDKEY",
+    "WORKBUDDY_FEISHU_WEBHOOK", "WORKBUDDY_FEISHU_SECRET",
+}
+
+
 def _parse_dotenv(text):
     """解析 .env 文本，返回 [(key, value)]；非法行跳过，绝不抛异常。"""
     items = []
@@ -1886,22 +1897,22 @@ def _parse_dotenv(text):
         key = key.strip()
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
             continue
-        value = value.strip()
-        if value.startswith(("'", '"')):
+        if value.lstrip().startswith(("'", '"')):
             # 引号内的 # 属于值；闭合引号之后只允许空白或注释。
-            match = re.fullmatch(r"""(?:"((?:\\.|[^"\\])*)"|'([^']*)')\s*(?:#.*)?""", value)
+            match = re.fullmatch(r"""(?:"((?:\\.|[^"\\])*)"|'([^']*)')\s*(?:#.*)?""", value.lstrip())
             if not match:
                 continue
-            if match.group(1) is not None:
+            if match.group(1) is None:
+                value = match.group(2)
+            elif key in _DOTENV_PATH_KEYS:
+                # Windows 路径里的 \t、\n 等是目录名的一部分。
+                value = match.group(1)
+            else:
                 escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
                 value = re.sub(r"\\(.)", lambda m: escapes.get(m.group(1), m.group(0)), match.group(1))
-            else:
-                value = match.group(2)
         else:
-            # 未加引号的值允许行内注释，要求 # 前至少有一个空白字符
-            match = re.search(r"\s+#", value)
-            if match:
-                value = value[:match.start()].rstrip()
+            # 去掉空白前先区分 KEY= # 注释 和 KEY=#字面值。
+            value = re.split(r"\s#", value, maxsplit=1)[0].strip()
         items.append((key, value))
     return items
 
@@ -1917,12 +1928,16 @@ def _load_dotenv(path=None):
         if not path:
             path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     try:
-        with open(path, "r", encoding="utf-8-sig") as handle:
-            text = handle.read(65536)
+        with open(path, "rb") as handle:
+            data = handle.read(65537)
+        if len(data) > 65536:
+            return None
+        text = data.decode("utf-8-sig")
     except (OSError, ValueError):
         return None
     for key, value in _parse_dotenv(text):
-        if key in os.environ:
+        # Windows 上的部分 Python 3.10 版本允许把含 NUL 的字符串写入 os.environ。
+        if key not in _DOTENV_KEYS or key in os.environ or "\x00" in value:
             continue
         try:
             os.environ[key] = value
@@ -1990,22 +2005,35 @@ def _dumps(out):
         return repr(out)
 
 
-def _redact(text):
-    for value in sorted(_sensitive_values, key=len, reverse=True):
-        text = text.replace(value, "[REDACTED]")
-        escaped = json.dumps(value, ensure_ascii=False)[1:-1]
-        if escaped != value:
-            text = text.replace(escaped, "[REDACTED]")
-    return text
-
-
-def _register_notification_secrets():
-    """在任何通知或本地输出之前统一登记通知凭据，避免跨通道泄露。"""
+def _redact_output(out):
+    """只替换字符串值，避免把 JSON 的键、数字和布尔值一起改掉。"""
+    secrets = set(_sensitive_values)
     for name in ("WORKBUDDY_SERVERCHAN_SENDKEY", "WORKBUDDY_FEISHU_WEBHOOK",
                  "WORKBUDDY_FEISHU_SECRET"):
         value = (os.environ.get(name) or "").strip()
         if value:
-            _sensitive_values.add(value)
+            secrets.add(value)
+    if not secrets:
+        return out
+    secrets.update(json.dumps(s, ensure_ascii=False)[1:-1] for s in tuple(secrets))
+    ordered = sorted(secrets, key=len, reverse=True)
+
+    def redact(value):
+        if isinstance(value, dict):
+            return {key: redact(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [redact(item) for item in value]
+        if value is None or isinstance(value, (bool, int, float)):
+            return value
+        text = str(value)
+        for secret in ordered:
+            text = text.replace(secret, "[REDACTED]")
+        return text
+
+    try:
+        return redact(out)
+    except Exception:
+        return {"result": "ERROR", "needs_attention": True, "report": "汇报内容脱敏失败"}
 
 
 def _serverchan_notify(report):
@@ -2027,7 +2055,7 @@ def _serverchan_notify(report):
             return "Server酱 SendKey 格式无效，请检查配置"
         request = urllib.request.Request(
             url, method="POST",
-            data=_dumps({"title": "WorkBuddy 每日签到", "desp": _redact(report)}).encode("utf-8"),
+            data=_dumps({"title": "WorkBuddy 每日签到", "desp": report}).encode("utf-8"),
             headers={"Content-Type": "application/json;charset=utf-8"},
         )
         with urllib.request.urlopen(request, timeout=5) as response:
@@ -2066,7 +2094,7 @@ def _feishu_notify(report):
             return "飞书 Secret 格式无效，请检查配置"
         payload = {
             "msg_type": "text",
-            "content": {"text": "WorkBuddy 每日签到\n%s" % _redact(report)},
+            "content": {"text": "WorkBuddy 每日签到\n%s" % report},
         }
         if secret:
             timestamp = str(int(time.time()))
@@ -2098,7 +2126,6 @@ def emit(out, action):
     action 不带 silent 前缀，走 stdout 就等于扔进黑洞，无窗口运行下这次失败再没有
     任何痕迹——正是本脚本想杜绝的"当天日志整条丢失"。
     """
-    _register_notification_secrets()
     if isinstance(out, dict):
         out = dict(out)
         out.setdefault("needs_attention", out.get("result") in (
@@ -2114,6 +2141,7 @@ def emit(out, action):
             )
     if _config_warning and isinstance(out, dict):
         out = dict(out, config_warning=_config_warning)
+    out = _redact_output(out)
     if isinstance(out, dict) and action in ("auto", "silent"):
         warnings = [
             warning for warning in (
@@ -2123,7 +2151,7 @@ def emit(out, action):
         ]
         if warnings:
             out["notification_warning"] = "；".join(warnings)
-    payload = _redact(_dumps(out))
+    payload = _dumps(out)
     is_error = isinstance(out, dict) and out.get("result") == "ERROR"
     if not str(action).startswith("silent"):
         try:

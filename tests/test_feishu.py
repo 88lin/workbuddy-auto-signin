@@ -39,6 +39,7 @@ class FeishuTests(unittest.TestCase):
         self.log = Path(self.temp.name) / "signin.log"
         environment = patch.dict(os.environ, {
             "WORKBUDDY_SERVERCHAN_SENDKEY": "",
+            "WORKBUDDY_ENV_FILE": str(Path(self.temp.name) / ".env"),
             "WORKBUDDY_FEISHU_WEBHOOK": "",
             "WORKBUDDY_FEISHU_SECRET": "",
             "WORKBUDDY_SIGNIN_LOG": str(self.log),
@@ -67,6 +68,29 @@ class FeishuTests(unittest.TestCase):
         self.emit()
         self.urlopen.assert_not_called()
         self.assertNotIn("notification_warning", self.last_log())
+
+    def test_redaction_preserves_json_structure_on_stdout_and_in_log(self):
+        for secret in ("1", "false", "null", "report", '"'):
+            with self.subTest(secret=secret):
+                os.environ["WORKBUDDY_FEISHU_SECRET"] = secret
+                out = {"result": "OK", "report": secret, "credits_gained": 100,
+                       "details": [False, None, {"message": secret}]}
+                stdout = self.emit(out, action="status")
+                self.emit(out)
+                for row in (json.loads(stdout), self.last_log()):
+                    self.assertEqual(row["credits_gained"], 100)
+                    self.assertIs(row["needs_attention"], False)
+                    self.assertEqual(row["details"], [False, None, {"message": "[REDACTED]"}])
+                    self.assertEqual(row["report"], "[REDACTED]")
+                self.assertEqual(out["details"][2]["message"], secret)
+        self.urlopen.assert_not_called()
+
+    def test_old_notification_settings_do_not_change_later_output(self):
+        os.environ["WORKBUDDY_FEISHU_SECRET"] = "old-value"
+        self.emit(action="status")
+        os.environ["WORKBUDDY_FEISHU_SECRET"] = ""
+        output = self.emit({"report": "old-value"}, action="status")
+        self.assertEqual(json.loads(output)["report"], "old-value")
 
     def test_sends_only_redacted_report_without_auth_headers(self):
         os.environ["WORKBUDDY_FEISHU_WEBHOOK"] = self.WEBHOOK

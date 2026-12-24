@@ -64,6 +64,10 @@ class AccountTestCase(unittest.TestCase):
             "WORKBUDDY_ACCOUNTS_DIR": str(self.accounts_root),
             "WORKBUDDY_AUTH_FILE": str(self.client_file),
             "WORKBUDDY_SIGNIN_LOG": str(self.root / "signin.log"),
+            "WORKBUDDY_SERVERCHAN_SENDKEY": "",
+            "WORKBUDDY_FEISHU_WEBHOOK": "",
+            "WORKBUDDY_FEISHU_SECRET": "",
+            "WORKBUDDY_ENV_FILE": str(self.root / ".env"),
             "WORKBUDDY_ENDPOINT": "",
             "WORKBUDDY_BUDGET_SECONDS": "",
         })

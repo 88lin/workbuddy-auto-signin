@@ -1160,9 +1160,9 @@ bash uninstall-qoder-macos.sh</pre>
                   <tr><td>WORKBUDDY_ACCOUNTS_DIR</td><td>多账号清单与凭据副本的存放目录</td></tr>
                   <tr><td>WORKBUDDY_EXE</td><td>指定与加密凭据对应的客户端可执行文件</td></tr>
                   <tr><td>WORKBUDDY_SIGNIN_LOG</td><td>silent 模式的日志路径，默认 signin.log</td></tr>
-                  <tr><td>WORKBUDDY_ENV_FILE</td><td>自定义 .env 文件路径，默认读取脚本同目录的 .env</td></tr>
-                  <tr><td>WORKBUDDY_SERVERCHAN_SENDKEY</td><td>可选，Server酱 SendKey，配置后每次执行推送一条脱敏汇报</td></tr>
-                  <tr><td>WORKBUDDY_FEISHU_WEBHOOK</td><td>可选，飞书自定义机器人 Webhook，配置后每次执行推送一条脱敏汇报</td></tr>
+                  <tr><td>WORKBUDDY_ENV_FILE</td><td>启动前可指定配置文件路径，默认读取脚本同目录的 .env（UTF-8，最大 64 KiB）</td></tr>
+                  <tr><td>WORKBUDDY_SERVERCHAN_SENDKEY</td><td>可选，Server酱 SendKey，仅 auto / silent 推送脱敏汇报</td></tr>
+                  <tr><td>WORKBUDDY_FEISHU_WEBHOOK</td><td>可选，飞书自定义机器人 Webhook，仅 auto / silent 推送脱敏汇报</td></tr>
                   <tr><td>WORKBUDDY_FEISHU_SECRET</td><td>可选，飞书自定义机器人开启签名校验时的密钥</td></tr>
                   <tr><td>WORKBUDDY_BUDGET_SECONDS</td><td>单次运行的时间预算，签到类默认 420 秒、上限 540</td></tr>
                   <tr><td>WORKBUDDY_GROWTH_LOG_EMPTY</td><td>设为 1 时，轮询空跑也写日志</td></tr>
