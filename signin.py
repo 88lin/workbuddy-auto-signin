@@ -170,7 +170,7 @@ TOKEN_LIMIT = 32768
 _sensitive_values = set()
 AUTH_REASONS = {
     "INVALID_FORMAT": "登录凭据格式无效，请检查凭据来源和客户端版本",
-    "UID_MISMATCH": "凭据与绑定账号的身份不一致，请重新登录该账号后执行 bind <账号名> --force",
+    "UID_MISMATCH": "快照身份与账号清单中的绑定记录不一致，已停止使用该快照。请核对账号清单和快照来源",
     "UNSUPPORTED_ENVELOPE": "尚不支持此加密凭据格式，请更新脚本；重新登录不会改变加密格式",
     "RUNTIME_NOT_FOUND": "未找到 WorkBuddy 客户端，请用 WORKBUDDY_EXE 指定其可执行文件",
     "INVALID_RUNTIME_PATH": "WORKBUDDY_EXE 不是可用的可执行文件，请核对路径",
@@ -1273,22 +1273,35 @@ def bind_account(name, source=None, force=False):
     with _registry_lock():
         registry = load_registry()
         previous = None
+        uid_owner = None
+        case_variant = None
         for other in registry["accounts"]:
             if other["name"] == name:
                 previous = other
-                if not force:
-                    raise AccountsError("ERROR", "账号「%s」已绑定；要更新凭据请加 --force" % name)
-            elif other["name"].lower() == name.lower() and not force:
-                # Windows 上 work / Work 在列表里几乎无法分辨，未加 --force 时拒绝。
-                raise AccountsError("ERROR", "已有账号「%s」与「%s」只差大小写；"
-                                             "确实要同时保留请加 --force" % (other["name"], name))
-            elif other["uid"] == uid and not force:
-                raise AccountsError("ERROR", "该登录账号已绑定为「%s」；如需重复绑定请加 --force"
-                                    % other["name"])
-            if other["name"] != name and \
-                    os.path.normcase(os.path.abspath(credential_path(other))) == target_key:
+                continue
+            if other["name"].lower() == name.lower():
+                case_variant = other["name"]
+            if other["uid"] == uid:
+                uid_owner = other["name"]
+            if os.path.normcase(os.path.abspath(credential_path(other))) == target_key:
                 raise AccountsError("ERROR", "账号「%s」的凭据文件与新账号冲突，请先解绑它"
                                     % other["name"])
+
+        # 轮转按 uid 去重。先识别会合并两个已有身份的操作，避免误提示加 --force。
+        if previous and previous["uid"] and previous["uid"] != uid and uid_owner:
+            raise AccountsError("ERROR", "该登录身份（uid %s）已绑定为「%s」，不能覆盖「%s」"
+                                "（uid %s）。请先核对账号和凭据来源"
+                                % (_uid_hint(uid), uid_owner, name, _uid_hint(previous["uid"])))
+        if not force:
+            if previous:
+                raise AccountsError("ERROR", "账号「%s」已绑定；要更新凭据请加 --force" % name)
+            if case_variant:
+                # Windows 上 work / Work 在列表里几乎无法分辨，未加 --force 时拒绝。
+                raise AccountsError("ERROR", "已有账号「%s」与「%s」只差大小写；"
+                                             "确实要同时保留请加 --force" % (case_variant, name))
+            if uid_owner:
+                raise AccountsError("ERROR", "该登录账号已绑定为「%s」；如需重复绑定请加 --force"
+                                    % uid_owner)
 
         entry = _account_entry({
             "name": name, "uid": uid, "endpoint": endpoint, "credential": credential,
@@ -3166,11 +3179,17 @@ def _dispatch(action, headers, endpoint):
     return 0, {"result": "OK"}, False, steps
 
 
+def _rebind_hint(label, entry):
+    name = label or (entry or {}).get("name") or "<账号名>"
+    return ("请在客户端重新登录「%s」对应的账号，确认身份后执行 python signin.py bind %s --force"
+            % (name, name))
+
+
 def _run_one_account(action, auth_file, label=None, entry=None):
     """跑单个账号的凭据；返回 (code, out, quiet, steps)，所有异常都转成可汇报结果。"""
     if auth_file is None:
         return 1, {"result": "MISSING", "needs_attention": True,
-                   "report": "该账号的凭据副本已丢失，请重新登录该账号后执行 bind --force"}, False, []
+                   "report": "该账号的凭据副本已丢失。" + _rebind_hint(label, entry)}, False, []
 
     try:
         session = load_session_retry(auth_file)
@@ -3198,10 +3217,8 @@ def _run_one_account(action, auth_file, label=None, entry=None):
         # 过期预判只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
         expired = _session_expired(session) if entry else None
         if expired:
-            hint = ("signin.py bind %s --force" % label) if label else "bind --force"
             return 1, {"result": "EXPIRED", "needs_attention": True,
-                       "report": "该账号的登录凭据已于 %s 过期，请重新登录该账号后执行 %s"
-                                 % (expired, hint)}, False, []
+                       "report": "快照已于 %s 过期。" % expired + _rebind_hint(label, entry)}, False, []
         session = resolve_session(session)
         headers = build_headers(session)
     except AuthError as e:
@@ -3216,8 +3233,7 @@ def _run_one_account(action, auth_file, label=None, entry=None):
         if entry and (
             out.get("result") == "AUTH_REJECTED" or out.get("growth_result") == "AUTH_REJECTED"
         ) and isinstance(out.get("report"), str):
-            hint = ("signin.py bind %s --force" % label) if label else "bind --force"
-            out["report"] += "；若曾在客户端点击「退出登录」切号，旧快照令牌会被服务端吊销，请重新登录该账号后执行 %s" % hint
+            out["report"] += "；在客户端点击「退出登录」会吊销旧快照令牌。" + _rebind_hint(label, entry)
     return code, out, quiet, steps
 
 

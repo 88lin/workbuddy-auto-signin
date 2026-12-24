@@ -137,6 +137,50 @@ class BindTests(AccountTestCase):
         self.bind("home", force=True)
         self.assertEqual(len(signin.load_registry()["accounts"]), 2)
 
+    def test_force_cannot_merge_two_bound_identities(self):
+        self.bind_ab()
+        before = {p.name: p.read_bytes() for p in self.accounts_root.iterdir()}
+        for name, owner, uid in (("a", "b", UID_B), ("b", "a", UID_A)):
+            with self.subTest(name=name):
+                self.write_client(credential(uid=uid, token="new-token"))
+                with self.assertRaises(signin.AccountsError) as ctx:
+                    self.bind(name, force=True)
+                report = ctx.exception.report
+                self.assertIn("已绑定为「%s」" % owner, report)
+                self.assertIn("「%s」" % name, report)
+                self.assertNotIn(UID_A, report)
+                self.assertNotIn(UID_B, report)
+                self.assertNotIn("new-token", report)
+                self.assertEqual({p.name: p.read_bytes() for p in self.accounts_root.iterdir()},
+                                 before)
+
+    def test_conflict_from_explicit_file_does_not_suggest_force(self):
+        self.bind_ab()
+        source = self.root / "other.info"
+        source.write_text(json.dumps(credential(uid=UID_A)), encoding="utf-8")
+        for force in (False, True):
+            with self.subTest(force=force), self.assertRaises(signin.AccountsError) as ctx:
+                self.bind("b", source=source, force=force)
+            self.assertNotIn("--force", ctx.exception.report)
+            self.assertIn("已绑定为「a」", ctx.exception.report)
+
+    def test_identity_conflict_takes_priority_over_similar_names(self):
+        self.bind("work", credential(uid=UID_A))
+        self.bind("Work", credential(uid=UID_B), force=True)
+        with self.assertRaises(signin.AccountsError) as ctx:
+            self.bind("work")
+        self.assertIn("已绑定为「Work」", ctx.exception.report)
+        self.assertNotIn("--force", ctx.exception.report)
+
+    def test_refresh_same_identity_with_an_alias_keeps_both_bindings(self):
+        self.bind("work")
+        self.bind("home", force=True)
+        self.bind("work", credential(token="updated-token"), force=True)
+        work = Path(signin.credential_path(signin.find_account("work")))
+        home = Path(signin.credential_path(signin.find_account("home")))
+        self.assertEqual(work.read_bytes(), self.client_file.read_bytes())
+        self.assertEqual(json.loads(home.read_bytes()), credential())
+
     def test_bind_rejects_unusable_credentials(self):
         missing = self.root / "missing.info"
         cases = [
@@ -711,6 +755,8 @@ class RotationTests(AccountTestCase):
         out = emitted[-1]
         rows = {row["account"]: row["result"] for row in out["accounts"]}
         self.assertEqual(rows, {"a": "CLAIMED", "b": "AUTH_REJECTED"})
+        self.assertIn("登录「b」", out["report"])
+        self.assertEqual(out["report"].count("signin.py bind b --force"), 1)
         self.assertTrue(out["needs_attention"])
 
     def test_unexpected_exception_isolated_to_one_account(self):
@@ -765,7 +811,10 @@ class RotationTests(AccountTestCase):
         self.assertEqual([token for token, _ in self.calls], ["token-a", "token-b"])
         row = next(r for r in emitted[-1]["accounts"] if r["account"] == "old")
         self.assertEqual(row["result"], "EXPIRED")
-        self.assertIn("bind old --force", row["report"])
+        self.assertIn("signin.py bind old --force", row["report"])
+        self.assertEqual(row["report"].count("bind"), 1)
+        self.assertEqual(row["report"].count("--force"), 1)
+        self.assertIn("登录「old」", row["report"])
 
     def test_missing_snapshot_is_reported_per_account(self):
         entry = signin.find_account("b")
@@ -775,6 +824,8 @@ class RotationTests(AccountTestCase):
         self.assertEqual(code, 1)
         row = next(r for r in emitted[-1]["accounts"] if r["account"] == "b")
         self.assertEqual(row["result"], "MISSING")
+        self.assertIn("登录「b」", row["report"])
+        self.assertIn("signin.py bind b --force", row["report"])
 
     def test_same_identity_bound_twice_runs_once(self):
         self.bind("a-copy", force=True)
@@ -1045,6 +1096,7 @@ class BoundIdentityExecutionTests(AccountTestCase):
 
     def test_explicit_mismatch_is_rejected_before_decryption(self):
         self.replace_a_with_b(token=envelope_token())
+        self.write_client(credential(uid=UID_A))
         with patch.object(signin, "resolve_session") as resolve, \
                 patch.object(signin, "run_daily") as daily, \
                 patch.object(signin, "emit") as emit:
@@ -1052,6 +1104,8 @@ class BoundIdentityExecutionTests(AccountTestCase):
         resolve.assert_not_called()
         daily.assert_not_called()
         self.assertEqual(emit.call_args.args[0]["reason"], "UID_MISMATCH")
+        self.assertIn("快照", emit.call_args.args[0]["report"])
+        self.assertNotIn("--force", emit.call_args.args[0]["report"])
 
     def test_doctor_mismatch_is_rejected_before_runtime_probe(self):
         self.replace_a_with_b(token=envelope_token())
