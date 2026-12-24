@@ -347,8 +347,9 @@ python signin.py accounts
 
 | 场景 | 行为 |
 |---|---|
-| 账号名重复 | 拒绝，加 `--force` 才覆盖（重新登录后更新凭据就用它） |
-| 同一个登录身份绑成两个名字 | 拒绝，加 `--force` 才能重复绑定（轮转时同 uid 只跑一次，不浪费预算） |
+| 更新已有账号名 | 同一 UID 刷新快照，或用尚未绑定的 UID 替换原身份，都需要 `--force` |
+| 用已绑定的 UID 覆盖另一个已有账号名，且两者原本的 UID 不同 | **即使加 `--force` 也会拒绝**，账号清单和原快照保持不变。这条规则也适用于 `--from` |
+| 给同一 UID 新建别名 | 加 `--force` 可以创建，轮转时同一 UID 只跑一次 |
 | 账号名 | 中英文、数字、`.`、`_`、`-`，1–32 字符，不能以符号开头；`current` / `client` 是保留名（`--account` 选择器已占用） |
 | 与已有账号只差大小写 | 拒绝，加 `--force` 才能同时保留（Windows 文件名不区分大小写，容易混淆） |
 | 凭据不合法（不是 JSON / 没有 accessToken / 没有 uid） | 直接拒绝，不写入半份快照 |
@@ -374,10 +375,12 @@ python signin.py accounts
 
 ### 凭据过期与重新绑定
 
-快照里的令牌和客户端登录时一样有有效期（通常接近一年）。凭据过期、或客户端重新登录后快照失效时，脚本会直接返回 `EXPIRED` / `AUTH_REJECTED`，并提示是哪个账号需要重新绑定：
+快照过期会返回 `EXPIRED`，服务端拒绝认证会返回 `AUTH_REJECTED`。重新登录客户端不会自动更新已绑定的快照。`python signin.py accounts` 显示的是快照里的过期时间。
+
+多个账号需要恢复时，逐个登录并核对身份，在切换到下一个账号前更新当前账号的快照。例如，`work` 和 `home` 已绑定到不同 UID，客户端登录的是 `work`，此时执行 `bind home --force` 会被拒绝。**如果登录的是从未绑定过的新账号，`--force` 仍能替换原身份**，请先确认登录的是目标账号。
 
 ```bash
-# 在桌面端重新登录那个账号，然后
+# 在桌面端登录目标账号并核对身份后执行
 python signin.py bind <名字> --force
 ```
 
@@ -541,7 +544,8 @@ WORKBUDDY_SERVERCHAN_SENDKEY=替换为你的SendKey
 | `signin.log` 里查不到轮询记录 | 正常——空跑（已签过 / Buddy 还在路上 / 今日名额已用完）默认不落盘。想逐轮查看就设 `WORKBUDDY_GROWTH_LOG_EMPTY=1` |
 | 轮询任务一直显示「今日旅行名额已用完」 | 服务端每日只放行一次派出，当天已派过就会这样，属正常。第二天自动恢复 |
 | 调试原始返回 | `python signin.py status` 或 `python signin.py all`。当 `claim` 或 `all` 收到处理中回执时，`http` 和 `body` 保留原始返回，`recheck` 记录回查结果 |
-| `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 该账号的凭据快照已过期或被服务端拒绝：重新登录它，再 `python signin.py bind <名字> --force`（切号时不要点客户端里的「退出登录」，否则会吊销旧快照令牌） |
+| `EXPIRED` / 多账号里某个账号 `AUTH_REJECTED` | 重新登录对应账号，核对身份后执行 `python signin.py bind <名字> --force`。多个账号需要逐个更新 |
+| `AUTH_ERROR` / `UID_MISMATCH` | 快照里的 UID 与账号清单不一致。先检查清单和快照是否被替换。`doctor` 也会做这项检查，无法据此判断客户端当前登录了哪个账号 |
 | `DEFERRED` / 多账号提示留到下一轮 | 时间预算不够再跑一个账号，属正常保护；账号数多时调大 `WORKBUDDY_BUDGET_SECONDS`（须小于计划任务时限） |
 | `DEFERRED` / 服务端正在处理同一笔领取 | 领取接口返回 HTTP 429、业务码 10001 和「请求处理中」提示，回查成功且显示仍未签到。脚本留到下一轮确认。回查出错时记录实际错误 |
 | `MISSING` / 凭据副本丢失 | `accounts/` 里的快照被删了：重新登录该账号后 `python signin.py bind <名字> --force` |
