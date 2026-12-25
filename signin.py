@@ -812,16 +812,8 @@ def _budget_slice(seconds):
     _budget_seconds = max(0.0, float(seconds))
 
 
-def find_auth_file():
-    """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
-
-    返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
-    供 NO_AUTH 报错时显示，避免与代码实现漂移。
-    """
-    override = os.environ.get("WORKBUDDY_AUTH_FILE")
-    if override:
-        # 环境变量优先，但文件不存在时单独报告，不给无关建议
-        return (override if os.path.exists(override) else None), [override]
+def _auth_file_candidates():
+    """所有可能的凭据文件路径（按探测优先级）。find_auth_file 与快照自动续用共用。"""
     home = os.path.expanduser("~")
     local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
     xdg_data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
@@ -838,6 +830,20 @@ def find_auth_file():
     if sys.platform == "linux":
         candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端（旧位置）
     candidates.append(os.path.join(home, ".config", AUTH_BASENAME))           # Linux（旧猜测，保留）
+    return candidates
+
+
+def find_auth_file():
+    """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
+
+    返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
+    供 NO_AUTH 报错时显示，避免与代码实现漂移。
+    """
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    if override:
+        # 环境变量优先，但文件不存在时单独报告，不给无关建议
+        return (override if os.path.exists(override) else None), [override]
+    candidates = _auth_file_candidates()
     for c in candidates:
         if os.path.exists(c):
             return c, candidates
@@ -1232,6 +1238,37 @@ def _session_expired(session):
         return None
     if text and math.isfinite(expires) and expires <= time.time() * 1000:
         return text
+    return None
+
+
+def _fresh_session_for_uid(uid, exclude_path=None):
+    """在本机所有凭据文件里找一份 uid 匹配、未过期的会话，供过期快照自动续用。
+
+    多账号快照是 bind 时的静态副本，令牌到期后即使客户端已经重新登录同一账号，
+    旧快照仍会报 EXPIRED。这里在快照过期时按 uid 找一份本机当前有效的登录态，
+    让「重新登录即生效」，不必再手动 bind --force。只读取、不写盘、不打印令牌。
+    """
+    if not uid:
+        return None
+    override = os.environ.get("WORKBUDDY_AUTH_FILE")
+    paths = [override] if override else _auth_file_candidates()
+    exclude_key = os.path.normcase(os.path.abspath(exclude_path)) if exclude_path else None
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        if exclude_key and os.path.normcase(os.path.abspath(path)) == exclude_key:
+            continue
+        try:
+            session = load_session(path)
+            _validate_session(session)
+            _token_format(session["auth"]["accessToken"])
+        except (OSError, ValueError, UnicodeError, AuthError):
+            continue
+        if session["account"].get("uid") != uid:
+            continue
+        if _session_expired(session) is not None:
+            continue
+        return path, session
     return None
 
 
@@ -3361,15 +3398,27 @@ def _run_one_account(action, auth_file, label=None, entry=None):
 
     try:
         _validate_session(session)
-        if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
-            raise AuthError("UID_MISMATCH")
         if action == "doctor":
+            # doctor 是诊断命令，保持原有行为：先校验身份，不自动续用。
+            if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
+                raise AuthError("UID_MISMATCH")
             return 0, run_doctor(session), False, []
         # 过期预判只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
         expired = _session_expired(session) if entry else None
+        # 快照身份必须与账号清单一致；不一致说明快照/清单被替换，先拒绝。
+        if entry and entry.get("uid") and session["account"].get("uid") != entry["uid"]:
+            raise AuthError("UID_MISMATCH")
+        # 快照过期时，按账号应有的 uid 在本机凭据里找重新登录后的新登录态。
+        used_fresh = False
         if expired:
-            return 1, {"result": "EXPIRED", "needs_attention": True,
-                       "report": "快照已于 %s 过期。" % expired + _rebind_hint(label, entry)}, False, []
+            refreshed = _fresh_session_for_uid(entry.get("uid"), exclude_path=auth_file)
+            if refreshed:
+                session = refreshed[1]
+                used_fresh = True
+            else:
+                return 1, {"result": "EXPIRED", "needs_attention": True,
+                           "report": "快照已于 %s 过期，且本机未找到该账号更新后的登录态。"
+                                     % expired + _rebind_hint(label, entry)}, False, []
         session = resolve_session(session)
         headers = build_headers(session)
     except AuthError as e:
@@ -3379,11 +3428,32 @@ def _run_one_account(action, auth_file, label=None, entry=None):
     # 只有具名账号（绑定过的）才带 uid 提示：没绑账号时输出与原来保持一致。
     out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     code, out, quiet, steps = _dispatch(action, headers, endpoint)
+    rejected = isinstance(out, dict) and (
+        out.get("result") == "AUTH_REJECTED" or out.get("growth_result") == "AUTH_REJECTED")
+    # 快照里的令牌可能因客户端刷新/切号已被服务端吊销（401），但账号本身
+    # 已在本机重新登录：按 uid 找本机新登录态重试一次，不写盘、不打印令牌。
+    if entry and not used_fresh and rejected:
+        refreshed = _fresh_session_for_uid(
+            entry.get("uid") or session["account"].get("uid"), exclude_path=auth_file)
+        if refreshed and (refreshed[1].get("auth", {}).get("accessToken")
+                          != session.get("auth", {}).get("accessToken")):
+            try:
+                fresh_session = resolve_session(refreshed[1])
+                fresh_headers = build_headers(fresh_session)
+            except AuthError:
+                fresh_session = None
+            if fresh_session:
+                session = fresh_session
+                headers = fresh_headers
+                endpoint = session_endpoint(session)
+                code, out, quiet, steps = _dispatch(action, headers, endpoint)
+                rejected = isinstance(out, dict) and (
+                    out.get("result") == "AUTH_REJECTED"
+                    or out.get("growth_result") == "AUTH_REJECTED")
+                out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     if isinstance(out, dict):
         out = dict(out_entry, **out)
-        if entry and (
-            out.get("result") == "AUTH_REJECTED" or out.get("growth_result") == "AUTH_REJECTED"
-        ) and isinstance(out.get("report"), str):
+        if entry and rejected and isinstance(out.get("report"), str):
             out["report"] += "；在客户端点击「退出登录」会吊销旧快照令牌。" + _rebind_hint(label, entry)
     return code, out, quiet, steps
 
