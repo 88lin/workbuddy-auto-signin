@@ -422,6 +422,8 @@ python signin.py bind <名字> --force
 
 **CodeBuddy CLI 国际站**：凭据未指定 `auth.endpoint` 且 `auth.domain` 为 `www.codebuddy.ai`（忽略大小写）时，使用 `https://www.codebuddy.ai` 查询和签到。可先用 `python3 signin.py status` 只读验证。
 
+**企业版登录态**：凭据 `account.type` 为 `ultimate` 时，请求不发送 `X-Enterprise-Id` / `X-Tenant-Id` 头，按个人身份领取（服务端会以「企业账号不支持该操作」拒绝企业身份签到，见 issue #17）；其他账号的请求头保持不变。
+
 **WorkBuddy AI 版**的凭据结构与国内版相同，区别是文件名带 `-ai` 后缀、不写 `auth.endpoint`，只用 `auth.domain = www.workbuddy.ai` 标明后端。脚本据此把默认服务地址设为 `https://www.workbuddy.ai`，凭据里显式写了 `endpoint` 时仍以它为准。两版客户端各自持有解密密钥，所以运行时也按版本查找（`WorkBuddyAI\WorkBuddyAI.exe`、卸载项 `WorkBuddy AI <版本>`），不会拿另一版客户端去解密。两版都装且都登录时默认读国内版凭据；要跑 AI 版，用 `WORKBUDDY_AUTH_FILE` 指向 `workbuddy-desktop-ai.info`，或用 `bind <名字> --from <路径>` 把它绑定成一个账号。macOS 的 AI 版尚未适配。
 
 客户端升级可能改变私有接口或格式。先运行 `python signin.py doctor` 检查本地能力，再运行只读的 `python signin.py status` 验证服务端认证；`doctor` 成功不表示解密或服务端认证已验证。
