@@ -540,6 +540,106 @@ except signin.AccountsError:
         self.run_concurrent_binds(same_uid=True)
 
 
+class RegistryLockOpenRetryTests(AccountTestCase):
+    """.registry.lock 打开阶段遇到瞬时 PermissionError 的退避与预算边界（issue #65）。"""
+
+    @unittest.skipUnless(os.name == "nt", "Windows 瞬时 PermissionError 重试")
+    def test_windows_transient_open_permission_error_is_retried(self):
+        real_open = open
+        attempts = []
+
+        def flaky_open(file, *args, **kwargs):
+            if os.path.basename(os.fspath(file)) == signin.REGISTRY_LOCK_NAME:
+                attempts.append(1)
+                if len(attempts) <= 3:
+                    raise PermissionError(13, "Permission denied")
+            return real_open(file, *args, **kwargs)
+
+        with patch("builtins.open", side_effect=flaky_open):
+            with signin._registry_lock(timeout=5.0):
+                # 重试拿到句柄后必须真正持有互斥锁，而不只是文件存在
+                other = real_open(os.path.join(signin.accounts_dir(), signin.REGISTRY_LOCK_NAME), "a+b")
+                try:
+                    with self.assertRaises(OSError):
+                        signin._try_lock(other)
+                finally:
+                    other.close()
+        self.assertEqual(len(attempts), 4)
+
+    @unittest.skipUnless(os.name == "nt", "Windows 瞬时 PermissionError 重试")
+    def test_windows_persistent_open_permission_error_raises_accounts_error(self):
+        clock = [1000.0]
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        with patch("builtins.open", side_effect=PermissionError(13, "Permission denied")), \
+                patch.object(signin.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(signin.time, "sleep", side_effect=fake_sleep):
+            with self.assertRaises(signin.AccountsError) as ctx:
+                with signin._registry_lock(timeout=2.0):
+                    self.fail("open 持续失败时不应进入锁内")
+        self.assertEqual(ctx.exception.result, "ERROR")
+        self.assertIn("占用", str(ctx.exception))
+        self.assertLessEqual(clock[0] - 1000.0, 2.1)
+
+    @unittest.skipUnless(os.name == "nt", "Windows 瞬时 PermissionError 重试")
+    def test_open_retry_and_acquire_share_one_timeout_budget_and_release_handle(self):
+        real_open = open
+        clock = [1000.0]
+        open_attempts = []
+
+        def slow_fail_open(file, *args, **kwargs):
+            if os.path.basename(os.fspath(file)) == signin.REGISTRY_LOCK_NAME:
+                open_attempts.append(1)
+                if len(open_attempts) <= 2:
+                    clock[0] += 0.8
+                    raise PermissionError(13, "Permission denied")
+            return real_open(file, *args, **kwargs)
+
+        def fake_sleep(seconds):
+            clock[0] += seconds
+
+        # 前两次失败的 open 各消耗 0.8s，第三次 open 很快成功（累计约 1.7s）；
+        # 后续抢锁必须只剩约 0.3s 预算，总耗时不能超过调用方给的 2.0s 太多。
+        acquire_timeouts = []
+        real_acquire = signin._acquire_registry_lock
+
+        def spy_acquire(handle, timeout):
+            acquire_timeouts.append(timeout)
+            return real_acquire(handle, timeout)
+
+        with patch("builtins.open", side_effect=slow_fail_open), \
+                patch.object(signin.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(signin.time, "sleep", side_effect=fake_sleep), \
+                patch.object(signin, "_acquire_registry_lock", side_effect=spy_acquire), \
+                patch.object(signin, "_try_lock", side_effect=OSError("locked")):
+            with self.assertRaises(signin.AccountsError):
+                with signin._registry_lock(timeout=2.0):
+                    self.fail("抢锁超时时不应进入锁内")
+
+        self.assertEqual(len(open_attempts), 3)
+        self.assertEqual(len(acquire_timeouts), 1)
+        self.assertAlmostEqual(acquire_timeouts[0], 0.3, delta=0.02)
+        self.assertGreaterEqual(clock[0] - 1000.0, 1.9)
+        self.assertLessEqual(clock[0] - 1000.0, 2.1)
+        # 超时退出后句柄已关闭且未留下持锁状态，可立即正常获取同一把锁
+        with signin._registry_lock(timeout=1.0):
+            pass
+
+    @unittest.skipIf(os.name == "nt", "POSIX 权限错误保持立即抛出")
+    def test_posix_open_permission_error_is_not_retried(self):
+        lock_name = signin.REGISTRY_LOCK_NAME
+        with patch("builtins.open", side_effect=PermissionError(13, "Permission denied")) as mocked_open, \
+                patch.object(signin.time, "sleep") as mocked_sleep:
+            with self.assertRaises(PermissionError):
+                with signin._registry_lock(timeout=15.0):
+                    self.fail("权限错误时不应进入锁内")
+        self.assertEqual(mocked_open.call_count, 1)
+        self.assertTrue(str(mocked_open.call_args.args[0]).endswith(lock_name))
+        mocked_sleep.assert_not_called()
+
+
 class RegistryValidationTests(AccountTestCase):
     def test_internal_files_cannot_be_used_as_credential_paths(self):
         for filename in (signin.ACCOUNTS_REGISTRY_NAME, signin.REGISTRY_LOCK_NAME,
