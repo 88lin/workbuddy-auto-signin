@@ -1591,7 +1591,11 @@ def build_headers(session):
         "X-User-Id": uid,
         "User-Agent": "WorkBuddy",
     }
-    if account.get("enterpriseId"):
+    # 企业版登录态（account.type 为 ultimate/exclusive/enterprise，忽略大小写）下
+    # 服务端按企业上下文拒绝签到（code=10001 企业账号不支持该操作）；不发送企业头，
+    # 按个人身份领取（issue #17）。
+    account_type = str(account.get("type") or "").lower()
+    if account.get("enterpriseId") and account_type not in ("ultimate", "exclusive", "enterprise"):
         headers["X-Enterprise-Id"] = account["enterpriseId"]
         headers["X-Tenant-Id"] = account["enterpriseId"]
     if auth.get("domain"):

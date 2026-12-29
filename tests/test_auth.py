@@ -101,6 +101,52 @@ class AuthTests(unittest.TestCase):
         value["auth"]["domain"] = ""
         self.assertNotIn("X-Domain", signin.build_headers(signin.resolve_session(value)))
 
+    def test_enterprise_headers_follow_account_type(self):
+        cases = (
+            ({"uid": "synthetic-user"}, ()),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise"},
+             ("X-Enterprise-Id", "X-Tenant-Id")),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "personal"}, ("X-Enterprise-Id", "X-Tenant-Id")),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "ultimate"}, ()),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "exclusive"}, ()),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "enterprise"}, ()),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "Ultimate"}, ()),
+            ({"uid": "synthetic-user", "enterpriseId": "synthetic-enterprise",
+              "type": "EXCLUSIVE"}, ()),
+        )
+        for account, expected in cases:
+            value = session()
+            value["account"] = account
+            with self.subTest(account=account):
+                headers = signin.build_headers(signin.resolve_session(value))
+                self.assertEqual(headers["X-User-Id"], "synthetic-user")
+                for name in ("X-Enterprise-Id", "X-Tenant-Id"):
+                    if name in expected:
+                        self.assertEqual(headers[name], "synthetic-enterprise")
+                    else:
+                        self.assertNotIn(name, headers)
+
+    def test_enterprise_account_headers_flow_to_signin_and_growth(self):
+        for account_type in ("ultimate", "exclusive"):
+            value = session()
+            value["account"]["type"] = account_type
+            self.auth_file.write_text(json.dumps(value), encoding="utf-8")
+            with patch.object(signin, "run_daily", return_value=(0, {"result": "OK"}, True)) as daily, \
+                    patch.object(signin, "run_growth", return_value=(0, {"result": "GROWTH"})) as growth:
+                signin._run_one_account("auto", self.auth_file)
+                signin._run_one_account("growth", self.auth_file)
+            with self.subTest(account_type=account_type):
+                for call in (daily.call_args, growth.call_args):
+                    headers = call.args[0]
+                    self.assertEqual(headers["X-User-Id"], "synthetic-user")
+                    self.assertNotIn("X-Enterprise-Id", headers)
+                    self.assertNotIn("X-Tenant-Id", headers)
+
     def test_envelope_validation_before_runtime(self):
         invalid = [wrapper(suite=2), wrapper(suite=True), wrapper(keyId="Z" * 16),
                    wrapper(nonce="AA=="), wrapper(authTag="AA=="), wrapper(ciphertext="???"),
