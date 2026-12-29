@@ -963,6 +963,9 @@ def _try_lock(handle):
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+_REGISTRY_LOCK_BUSY = "账号清单正被另一个进程占用，请稍后重试"
+
+
 def _acquire_registry_lock(handle, timeout):
     """尝试获取清单锁；拿不到就短睡重试，超时抛 AccountsError。"""
     deadline = time.monotonic() + timeout
@@ -972,7 +975,7 @@ def _acquire_registry_lock(handle, timeout):
             return
         except OSError:
             if time.monotonic() >= deadline:
-                raise AccountsError("ERROR", "账号清单正被另一个进程占用，请稍后重试")
+                raise AccountsError("ERROR", _REGISTRY_LOCK_BUSY)
             time.sleep(0.05)
 
 
@@ -996,12 +999,27 @@ def _registry_lock(timeout=REGISTRY_LOCK_TIMEOUT):
     账号管理命令与定时任务可能同时运行：_record_account_run 若读到旧清单后再写回，
     期间完成的 unbind 会被复活（条目还在、快照已删）。所以所有 load→修改→save 都
     必须在同一把跨进程锁里完成。
+
+    打开锁文件与等待抢锁共用同一份 timeout 预算：Windows 下并发创建锁文件或安全
+    软件瞬时扫描可能让 open() 短暂抛 PermissionError，这里短退避重试并在超时后
+    统一抛 AccountsError；POSIX 的权限拒绝多为持久问题，仍立即原样抛出。
     """
     directory = accounts_dir()
     os.makedirs(directory, exist_ok=True)
-    handle = open(os.path.join(directory, REGISTRY_LOCK_NAME), "a+b")
+    lock_path = os.path.join(directory, REGISTRY_LOCK_NAME)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            handle = open(lock_path, "a+b")
+            break
+        except PermissionError:
+            if os.name != "nt":
+                raise
+            if time.monotonic() >= deadline:
+                raise AccountsError("ERROR", _REGISTRY_LOCK_BUSY) from None
+            time.sleep(0.05)
     try:
-        _acquire_registry_lock(handle, timeout)
+        _acquire_registry_lock(handle, max(0.0, deadline - time.monotonic()))
         try:
             yield
         finally:
