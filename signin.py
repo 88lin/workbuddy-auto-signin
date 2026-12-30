@@ -812,11 +812,36 @@ def _budget_slice(seconds):
     _budget_seconds = max(0.0, float(seconds))
 
 
+def _credential_freshness(path):
+    """给凭据文件打新鲜度分：优先 auth.lastRefreshTime（毫秒），退回文件 mtime。
+
+    两个字段都在明文里，不需要解密；读不到就返回 0.0（排序时按候选顺序原地不动）。
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        auth = meta.get("auth") if isinstance(meta, dict) else None
+        stamp = auth.get("lastRefreshTime") if isinstance(auth, dict) else None
+        if isinstance(stamp, (int, float)):
+            return float(stamp)
+    except Exception:
+        pass
+    try:
+        return os.path.getmtime(path) * 1000.0
+    except OSError:
+        return 0.0
+
+
 def find_auth_file():
     """按平台探测 WorkBuddy 桌面端写出的登录凭据文件，支持环境变量覆盖。
 
     返回 (path_or_None, looked_in) —— looked_in 始终是脚本实际检查过的路径列表，
     供 NO_AUTH 报错时显示，避免与代码实现漂移。
+
+    5.13.1+ 把活动凭据迁到 ~/.workbuddy/auth/，候选里新路径排在旧路径前面；
+    多个候选同时存在时再取**最新**的那份：%LOCALAPPDATA% 旧路径的残留文件并不
+    消失、仍带一份早已被服务端作废的 token，只按顺序取第一个会一直读到旧文件，
+    表现为「突然连续 HTTP 401」，而客户端里明明登录着。
     """
     override = os.environ.get("WORKBUDDY_AUTH_FILE")
     if override:
@@ -838,10 +863,13 @@ def find_auth_file():
     if sys.platform == "linux":
         candidates.append(os.path.join(xdg_data, AUTH_BASENAME))              # Linux 桌面端（旧位置）
     candidates.append(os.path.join(home, ".config", AUTH_BASENAME))           # Linux（旧猜测，保留）
-    for c in candidates:
-        if os.path.exists(c):
-            return c, candidates
-    return None, candidates
+    existing = [c for c in candidates if os.path.exists(c)]
+    if not existing:
+        return None, candidates
+    if len(existing) == 1:
+        return existing[0], candidates
+    # max 遇到并列时返回先出现的那个，因此完全相同的新鲜度仍按候选顺序决定。
+    return max(existing, key=_credential_freshness), candidates
 
 
 def read_credential_bytes(auth_file, attempts=3, delay=2.0):

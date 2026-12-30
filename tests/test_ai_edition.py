@@ -145,6 +145,50 @@ class AuthFileDiscoveryTests(unittest.TestCase):
         path, _ = self.find([signin.AUTH_BASENAME, signin.AI_AUTH_BASENAME])
         self.assertTrue(path.endswith("workbuddy-desktop.info"))
 
+    def test_newest_credential_wins_over_an_older_path(self):
+        # 真实事故：客户端 5.13.x 把活动凭据搬到 ~/.workbuddy/auth/，%LOCALAPPDATA%
+        # 旧路径的残留文件仍在（token 已被服务端作废）。按列表顺序取第一个会永远命中
+        # 旧文件，表现就是「客户端明明登录着，脚本却连续 HTTP 401」。
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            old = home / "AppData" / "Local" / signin.AUTH_BASENAME
+            new = home / ".workbuddy" / "auth" / "workbuddy-desktop.info"
+            old.parent.mkdir(parents=True)
+            new.parent.mkdir(parents=True)
+            old.write_text(json.dumps({"auth": {"lastRefreshTime": 1796951822830}}),
+                           encoding="utf-8")
+            new.write_text(json.dumps({"auth": {"lastRefreshTime": 1798170841115}}),
+                           encoding="utf-8")
+            os.utime(old, (1_790_000_000, 1_790_000_000))
+            os.utime(new, (1_798_000_000, 1_798_000_000))
+            env = {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(home / "AppData" / "Local"),
+                   "XDG_DATA_HOME": str(home / ".local" / "share")}
+            with patch.dict(os.environ, env), \
+                    patch("os.path.expanduser", return_value=str(home)):
+                path, looked_in = signin.find_auth_file()
+            self.assertEqual(Path(path), new)
+            self.assertIn(str(new), looked_in)
+            self.assertIn(str(old), looked_in)
+
+    def test_mtime_breaks_the_tie_when_metadata_is_unreadable(self):
+        # 凭据可能正被客户端写着（读到半截/读不动）：退回文件 mtime 判断新旧。
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            old = home / "AppData" / "Local" / signin.AUTH_BASENAME
+            new = home / ".workbuddy" / "auth" / "workbuddy-desktop.info"
+            old.parent.mkdir(parents=True)
+            new.parent.mkdir(parents=True)
+            old.write_text("not json", encoding="utf-8")
+            new.write_text("not json", encoding="utf-8")
+            os.utime(old, (1_790_000_000, 1_790_000_000))
+            os.utime(new, (1_798_000_000, 1_798_000_000))
+            env = {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(home / "AppData" / "Local"),
+                   "XDG_DATA_HOME": str(home / ".local" / "share")}
+            with patch.dict(os.environ, env), \
+                    patch("os.path.expanduser", return_value=str(home)):
+                path, _ = signin.find_auth_file()
+            self.assertEqual(Path(path), new)
+
 
 class RuntimeDiscoveryTests(unittest.TestCase):
     LOCAL = r"C:\Users\someone\AppData\Local"
