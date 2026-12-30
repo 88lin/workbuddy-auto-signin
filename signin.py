@@ -144,6 +144,8 @@ POLL_ACTIONS = ("silent-poll", "silent-growth")
 # 桌面端同一时刻只保存一个账号的令牌，所以每个账号的凭据是 bind 时的快照；脚本按快照
 # 依次请求，不需要真的在客户端里来回切登录。
 ACCOUNTS_DIRNAME = "accounts"
+PROFILE_DIRNAME = "profiles"
+PROFILE_AUTH_RELPATH = ("config", "auth", "workbuddy-desktop.info")
 ACCOUNTS_REGISTRY_NAME = "accounts.json"
 ACCOUNTS_VERSION = 1
 # 账号名会用于生成凭据副本文件名，只放行"中英文/数字/点/下划线/短横线"，且首字符不能是
@@ -1253,6 +1255,95 @@ def _session_expired(session):
     return None
 
 
+REFRESH_MARGIN_MS = 7 * 24 * 3600 * 1000  # 距过期不足 7 天就提前续期
+
+
+def _snapshot_near_expiry(session):
+    """快照令牌是否即将过期（进入续期窗口）。"""
+    auth = session.get("auth") if isinstance(session, dict) else None
+    if not isinstance(auth, dict):
+        return False
+    try:
+        expires = float(auth.get("expiresAt"))
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(expires) and expires - time.time() * 1000 < REFRESH_MARGIN_MS
+
+
+def _decrypt_auth_value(value, session):
+    """快照字段可能是明文或 sym-v1 信封；明文原样返回，信封走本地解密助手。"""
+    if isinstance(value, str):
+        if not _valid_token(value):
+            raise AuthError("INVALID_FORMAT")
+        return value
+    return _run_auth_helper(find_workbuddy_runtime(_session_edition(session)),
+                            {"operation": "decrypt", "value": value})["accessToken"]
+
+
+def refresh_snapshot_tokens(session, auth_file):
+    """用快照自带的 refreshToken 向服务端续期，成功则把新令牌写回快照文件。
+
+    客户端的续期方式是 POST /v2/plugin/auth/token/refresh（X-Refresh-Token 头），
+    续期后令牌有效期重新计算，快照因此可以长期自愈，不必每月重新登录。
+    只在持运行锁的轮转命令里调用，避免并发续期互相吊销新令牌。
+    成功返回更新后的 session；失败（网络/被吊销/响应异常）返回 None，不影响原流程。
+    """
+    try:
+        auth = session.get("auth") or {}
+        raw_refresh = auth.get("refreshToken")
+        if not raw_refresh:
+            return None
+        refresh_token = _decrypt_auth_value(raw_refresh, session)
+        endpoint = session_endpoint(session)
+        headers = {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-Refresh-Token": refresh_token,
+            "X-Auth-Refresh-Source": "plugin",
+        }
+        if auth.get("domain"):
+            headers["X-Domain"] = auth["domain"]
+        code, body = _request(endpoint + "/v2/plugin/auth/token/refresh",
+                              headers, method="POST", payload={})
+        if code != 200 or not isinstance(body, dict):
+            return None
+        data = body.get("data")
+        if not isinstance(data, dict) or not _valid_token(data.get("accessToken")):
+            return None
+        now_ms = int(time.time() * 1000)
+        new_auth = dict(auth)
+        new_auth["accessToken"] = data["accessToken"]
+        new_auth["refreshToken"] = data.get("refreshToken") or refresh_token
+        if data.get("sessionState"):
+            new_auth["sessionState"] = data["sessionState"]
+        if data.get("scope"):
+            new_auth["scope"] = data["scope"]
+        if data.get("domain"):
+            new_auth["domain"] = data["domain"]
+        expires_in = as_int(data.get("expiresIn"), 0) or as_int(auth.get("expiresIn"), 0)
+        refresh_expires_in = (as_int(data.get("refreshExpiresIn"), 0)
+                              or as_int(auth.get("refreshExpiresIn"), 0))
+        if expires_in:
+            new_auth["expiresAt"] = now_ms + expires_in * 1000
+        if refresh_expires_in:
+            new_auth["refreshExpiresAt"] = now_ms + refresh_expires_in * 1000
+        new_auth["lastRefreshTime"] = now_ms
+        new_session = dict(session, auth=new_auth)
+        _validate_session(new_session)
+        _sensitive_values.add(new_auth["accessToken"])
+        _sensitive_values.add(new_auth["refreshToken"])
+        try:
+            _atomic_write(auth_file,
+                          json.dumps(new_session, ensure_ascii=False).encode("utf-8"),
+                          mode=0o600)
+        except Exception:
+            # 写回失败时本轮仍用内存里的新令牌跑完；下轮会再次尝试续期。
+            pass
+        return new_session
+    except Exception:
+        return None
+
+
 def bind_account(name, source=None, force=False):
     """把一份登录凭据绑定为账号快照；返回可汇报的摘要（绝不含令牌）。"""
     if not _valid_account_name(name):
@@ -1906,6 +1997,11 @@ def _env_flag(name):
     return (os.environ.get(name) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def _env_opt_out(name):
+    """默认开启功能的退出开关；仅当显式设为 0/false/no/off 时视为关闭。"""
+    return (os.environ.get(name) or "").strip().lower() in ("0", "false", "no", "off")
+
+
 _DOTENV_PATH_KEYS = frozenset({
     "WORKBUDDY_AUTH_FILE", "WORKBUDDY_ACCOUNTS_DIR", "WORKBUDDY_EXE",
     "WORKBUDDY_SIGNIN_LOG",
@@ -1914,6 +2010,7 @@ _DOTENV_KEYS = _DOTENV_PATH_KEYS | {
     "WORKBUDDY_BUDGET_SECONDS", "WORKBUDDY_GROWTH_LOG_EMPTY",
     "WORKBUDDY_CAMPAIGN_CODES", "WORKBUDDY_SERVERCHAN_SENDKEY",
     "WORKBUDDY_FEISHU_WEBHOOK", "WORKBUDDY_FEISHU_SECRET",
+    "WORKBUDDY_AUTO_REFRESH", "WORKBUDDY_PROFILES_DIR",
 }
 
 
@@ -3387,8 +3484,17 @@ def _run_one_account(action, auth_file, label=None, entry=None):
             raise AuthError("UID_MISMATCH")
         if action == "doctor":
             return 0, run_doctor(session), False, []
-        # 过期预判只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
+        # 过期预判与自动续期只适用于绑定快照；客户端当前登录沿用原有服务端认证行为。
         expired = _session_expired(session) if entry else None
+        refreshed = False
+        if (entry and auth_file and action in RUN_LOCK_ACTIONS
+                and not _env_opt_out("WORKBUDDY_AUTO_REFRESH")
+                and (expired or _snapshot_near_expiry(session))):
+            new_session = refresh_snapshot_tokens(session, auth_file)
+            if new_session is not None:
+                session = new_session
+                expired = None
+                refreshed = True
         if expired:
             return 1, {"result": "EXPIRED", "needs_attention": True,
                        "report": "快照已于 %s 过期。" % expired + _rebind_hint(label, entry)}, False, []
@@ -3401,6 +3507,10 @@ def _run_one_account(action, auth_file, label=None, entry=None):
     # 只有具名账号（绑定过的）才带 uid 提示：没绑账号时输出与原来保持一致。
     out_entry = {"uid_hint": _uid_hint(session["account"].get("uid"))} if label else {}
     code, out, quiet, steps = _dispatch(action, headers, endpoint)
+    if isinstance(out, dict):
+        out = dict(out_entry, **out)
+        if refreshed and isinstance(out.get("report"), str):
+            out["report"] += "；快照令牌已自动续期"
     if isinstance(out, dict):
         out = dict(out_entry, **out)
         if entry and (
@@ -3508,9 +3618,78 @@ def _skip_locked(action):
     return 0
 
 
-def _run_accounts(action, name):
+def _credential_refresh_time(path):
+    """读取快照里客户端上次刷新令牌的时间戳；读不到时返回 0。"""
     try:
-        contexts, warnings = credential_plan(name, rotate=action in ROTATION_ACTIONS)
+        with open(path, "rb") as f:
+            data = json.loads(f.read().decode("utf-8"))
+        return as_int((data.get("auth") or {}).get("lastRefreshTime"), 0)
+    except Exception:
+        return 0
+
+
+def profiles_root():
+    """独立设备 profile 目录：WORKBUDDY_PROFILES_DIR 优先，否则脚本同目录的 profiles/。"""
+    override = (os.environ.get("WORKBUDDY_PROFILES_DIR") or "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), PROFILE_DIRNAME)
+
+
+def sync_client_snapshot(warnings):
+    """把客户端登录态自动同步到同 UID 的已绑定快照。
+
+    WorkBuddy 服务端按设备只保留一个活跃会话：登录另一个账号会吊销旧账号的令牌。
+    每次定时任务开跑前若发现客户端登录态比快照新，就自动刷新那份快照，
+    免去每次重新登录账号后手动执行 bind <名字> --force。
+
+    检查两处登录态：默认客户端凭据，以及 profiles/acc-*/config/auth/ 下
+    独立设备 profile（WORKBUDDY_CONFIG_DIR 隔离启动）写出的凭据。
+    只更新已绑定账号，不会用旧凭据覆盖新快照；任何异常都不影响本轮签到。
+    """
+    sources = []
+    try:
+        path, _ = find_auth_file()
+        if path and os.path.isfile(path):
+            sources.append(path)
+        root = profiles_root()
+        if os.path.isdir(root):
+            for name in sorted(os.listdir(root)):
+                candidate = os.path.join(root, name, *PROFILE_AUTH_RELPATH)
+                if os.path.isfile(candidate):
+                    sources.append(candidate)
+    except Exception:
+        sources = sources[:1] if sources else []
+
+    for source in sources:
+        try:
+            session = json.loads(read_credential_bytes(source).decode("utf-8"))
+            _validate_session(session)
+            uid = (session.get("account") or {}).get("uid")
+            source_ts = as_int((session.get("auth") or {}).get("lastRefreshTime"), 0)
+            if not uid or not source_ts:
+                continue
+            registry = load_registry()
+            entry = next((a for a in registry["accounts"] if a.get("uid") == uid), None)
+            if not entry:
+                continue
+            snap = credential_path(entry)
+            snap_ts = _credential_refresh_time(snap) if snap and os.path.isfile(snap) else 0
+            if source_ts <= snap_ts:
+                continue
+            bind_account(entry["name"], source=source, force=True)
+            warnings.append("已自动同步客户端最新登录凭据到「%s」" % entry["name"])
+        except Exception:
+            continue
+
+
+def _run_accounts(action, name):
+    warnings = []
+    if name is None and action in ROTATION_ACTIONS:
+        sync_client_snapshot(warnings)
+    try:
+        contexts, plan_warnings = credential_plan(name, rotate=action in ROTATION_ACTIONS)
+        warnings.extend(plan_warnings)
     except AccountsError as e:
         emit(e.output(), action)
         return 2 if e.result == "NO_AUTH" else 1

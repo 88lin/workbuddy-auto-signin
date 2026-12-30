@@ -357,6 +357,44 @@ python signin.py accounts
 
 每次绑定都会生成独立版本的快照，清单更新成功后才清理旧版本。清单提交失败时，原有绑定和凭据保持不变。执行前会核对快照 UID 与清单中的绑定身份；不匹配时返回 `AUTH_ERROR` / `UID_MISMATCH`，不会使用这份凭据发请求。运行期间重新绑定同名账号，旧请求的结果也不会写进新绑定。
 
+> [!IMPORTANT]
+> **自动同步登录态**：轮转类命令（`auto` / `silent` / `growth` / `silent-poll` / `silent-growth`）开跑前，如果客户端当前登录态对应的 UID 已绑定、且比该账号快照更新，会**自动刷新这份快照**（等同 `bind <名字> --force`），不用每次重新登录账号后手动执行 `bind`。独立设备 profile（见下节）里登录的账号同样会被自动同步。
+>
+> **自动续期**：绑定快照的令牌临近过期（剩余不足 7 天）或已过期时，轮转命令会用快照自带的 `refreshToken` 调用客户端同款续期接口（`POST /v2/plugin/auth/token/refresh`），把新令牌写回快照——只要会话没被服务端吊销，快照就能长期自愈，不必每月重新登录。
+
+#### 单机多账号并存（独立设备 profile）
+
+WorkBuddy 服务端按设备只保留一个活跃登录会话：在同一台机器的默认客户端里登录另一个账号，会吊销之前账号的令牌（表现为旧快照 `AUTH_REJECTED`，refresh token 报 `session revoked`）。解决办法是给每个账号一套**独立设备身份**——桌面客户端支持用环境变量整体隔离设备标识，服务端会把每个 profile 当成一台独立设备，各账号的会话互不吊销：
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `WORKBUDDY_CONFIG_DIR` | 隔离配置目录：device-id 文件、qimei 缓存、登录 nonce、登录凭据（`auth/workbuddy-desktop.info`）都写在里面 |
+| `WORKBUDDY_USER_DATA_DIR` | 隔离实例数据；单实例锁按它区分，多个 profile 客户端可与默认客户端同时运行 |
+| `WORKBUDDY_DEVICE_ID` | 显式指定设备 ID（小写字母/数字/短横线，8–64 字符） |
+
+Windows 下为每个账号建一个启动脚本（`profiles/signin-<账号>.cmd`）：
+
+```bat
+@echo off
+setlocal
+set "BASE=D:\path\to\workbuddy-auto-signin\profiles\acc-<账号>"
+set "WORKBUDDY_CONFIG_DIR=%BASE%\config"
+set "WORKBUDDY_USER_DATA_DIR=%BASE%\app"
+set "WORKBUDDY_DEVICE_ID=wb-acc-<账号>"
+start "" "C:\Program Files\WorkBuddy\WorkBuddy.exe"
+endlocal
+```
+
+macOS / Linux 用 `WORKBUDDY_CONFIG_DIR=... WORKBUDDY_DEVICE_ID=... open -a WorkBuddy` / `workbuddy &` 等价启动即可。
+
+然后：
+
+1. 运行启动脚本，在弹出的客户端窗口登录对应账号；
+2. 执行 `python bind_profile.py <账号>` 绑定（不手动绑也行，下一轮定时任务会自动从 profile 同步）；
+3. 其余账号重复 1-2。之后每天定时任务自动给全部账号签到。
+
+profile 凭据存放在 `profiles/acc-<账号>/config/auth/`（可用 `WORKBUDDY_PROFILES_DIR` 改位置），与默认客户端互不影响。若服务端仍按其他设备信号（如 Turing 设备令牌）吊销会话，再叠加 `WORKBUDDY_TURING_ENABLED=false` / `CODEBUDDY_QIMEI36` 隔离后重试。
+
 `--account` 和 `--from` 显式传入空值会报参数错误，不会改为运行全部账号或使用客户端凭据。
 
 本地过期预判只适用于绑定快照。未绑定账号、`--account current/client` 以及清单损坏时回退到客户端的路径，继续由服务端判断当前登录凭据是否有效。

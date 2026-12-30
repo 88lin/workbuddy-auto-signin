@@ -512,5 +512,107 @@ class HelperTests(unittest.TestCase):
             self.assertEqual(kwargs["creationflags"], subprocess.CREATE_NO_WINDOW)
 
 
+class SnapshotRefreshTests(unittest.TestCase):
+    def setUp(self):
+        signin._start_budget()
+        signin._sensitive_values.clear()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.snap = Path(self.temp.name) / "snap.info"
+        self.snap.write_text(json.dumps(self.refresh_session()), encoding="utf-8")
+
+    @staticmethod
+    def refresh_session(token="token-old", refresh="refresh-old"):
+        data = session(token=token)
+        data["auth"]["refreshToken"] = refresh
+        return data
+
+    def write_snapshot(self, session_data):
+        self.snap.write_text(json.dumps(session_data), encoding="utf-8")
+
+    def read_snapshot(self):
+        return json.loads(self.snap.read_text(encoding="utf-8"))
+
+    def test_refresh_updates_tokens_and_persists_snapshot(self):
+        data = {"accessToken": "token-new", "refreshToken": "refresh-new",
+                "expiresIn": 2419200, "refreshExpiresIn": 2591999}
+        with patch.object(signin, "_request",
+                          return_value=(200, {"code": 0, "data": data})) as req:
+            refreshed = signin.refresh_snapshot_tokens(self.refresh_session(),
+                                                       str(self.snap))
+        self.assertIsNotNone(refreshed)
+        self.assertEqual(refreshed["auth"]["accessToken"], "token-new")
+        self.assertEqual(refreshed["auth"]["refreshToken"], "refresh-new")
+        self.assertGreater(refreshed["auth"]["expiresAt"], time.time() * 1000)
+        args, kwargs = req.call_args
+        self.assertTrue(args[0].endswith("/v2/plugin/auth/token/refresh"))
+        self.assertEqual(args[1]["X-Auth-Refresh-Source"], "plugin")
+        self.assertEqual(args[1]["X-Refresh-Token"], "refresh-old")
+        self.assertEqual(kwargs.get("method"), "POST")
+        stored = self.read_snapshot()
+        self.assertEqual(stored["auth"]["accessToken"], "token-new")
+        self.assertEqual(stored["auth"]["refreshToken"], "refresh-new")
+
+    def test_refresh_keeps_old_refresh_token_when_server_does_not_rotate(self):
+        data = {"accessToken": "token-new", "expiresIn": 2419200}
+        with patch.object(signin, "_request", return_value=(200, {"code": 0, "data": data})):
+            refreshed = signin.refresh_snapshot_tokens(self.refresh_session(),
+                                                       str(self.snap))
+        self.assertEqual(refreshed["auth"]["refreshToken"], "refresh-old")
+
+    def test_refresh_failure_returns_none_and_keeps_snapshot(self):
+        for reply in ((200, {"code": 12153, "msg": "session revoked"}),
+                      (401, {"raw": "<html>401</html>"}),
+                      (200, {"code": 0, "data": {}})):
+            with self.subTest(reply=reply):
+                with patch.object(signin, "_request", return_value=reply):
+                    self.assertIsNone(signin.refresh_snapshot_tokens(
+                        self.refresh_session(), str(self.snap)))
+                self.assertEqual(self.read_snapshot()["auth"]["accessToken"], "token-old")
+
+    def test_missing_refresh_token_returns_none(self):
+        broken = self.refresh_session()
+        broken["auth"].pop("refreshToken")
+        self.assertIsNone(signin.refresh_snapshot_tokens(broken, str(self.snap)))
+
+    def test_run_one_account_refreshes_near_expiry_snapshot(self):
+        near = self.refresh_session()
+        near["auth"]["expiresAt"] = (time.time() + 3600) * 1000
+        self.write_snapshot(near)
+        data = {"accessToken": "token-new", "refreshToken": "refresh-new",
+                "expiresIn": 2419200, "refreshExpiresIn": 2591999}
+        captured = {}
+
+        def fake_request(url, headers, method="GET", payload=None, timeout=None,
+                         retry=True):
+            captured["url"] = url
+            return 200, {"code": 0, "data": data}
+
+        with patch.object(signin, "_request", side_effect=fake_request), \
+             patch.object(signin, "_dispatch",
+                          return_value=(0, {"result": "ALREADY", "report": "ok"}, True, [])):
+            code, out, quiet, _ = signin._run_one_account(
+                "auto", str(self.snap), label="near", entry={"uid": "synthetic-user"})
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "ALREADY")
+        self.assertIn("快照令牌已自动续期", out["report"])
+        self.assertEqual(captured["url"].rsplit("/", 2)[-2:], ["token", "refresh"])
+        self.assertEqual(self.read_snapshot()["auth"]["accessToken"], "token-new")
+
+    def test_run_one_account_does_not_refresh_fresh_snapshot(self):
+        fresh = self.refresh_session(token="token-fresh")
+        fresh["auth"]["expiresAt"] = (time.time() + 20 * 24 * 3600) * 1000
+        self.write_snapshot(fresh)
+        with patch.object(signin, "_request") as req, \
+             patch.object(signin, "_dispatch",
+                          return_value=(0, {"result": "ALREADY", "report": "ok"}, True, [])):
+            code, out, quiet, _ = signin._run_one_account(
+                "auto", str(self.snap), label="fresh", entry={"uid": "synthetic-user"})
+        req.assert_not_called()
+        self.assertNotIn("快照令牌已自动续期", out["report"])
+        self.assertEqual(self.read_snapshot()["auth"]["accessToken"], "token-fresh")
+
+
 if __name__ == "__main__":
     unittest.main()
+

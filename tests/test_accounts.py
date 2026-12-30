@@ -1594,5 +1594,94 @@ class CommandLineTests(AccountTestCase):
         self.assertIn("WORKBUDDY_AUTH_FILE 指向的文件不存在", emitted[-1]["report"])
 
 
+class ClientSnapshotSyncTests(AccountTestCase):
+    def test_newer_client_session_refreshes_matching_snapshot(self):
+        self.bind("a", credential(uid=UID_A, token="token-old"))
+        self.bind("b", credential(uid=UID_B, token="token-b"))
+        fresh = credential(uid=UID_A, token="token-fresh")
+        fresh["auth"]["lastRefreshTime"] = 2000
+        self.write_client(fresh)
+        old = signin.credential_path(signin.find_account("a"))
+        old_json = json.loads(Path(old).read_text(encoding="utf-8"))
+        old_json["auth"]["lastRefreshTime"] = 1000
+        Path(old).write_text(json.dumps(old_json), encoding="utf-8")
+
+        warnings = []
+        signin.sync_client_snapshot(warnings)
+
+        updated = json.loads(Path(signin.credential_path(signin.find_account("a"))).read_text(encoding="utf-8"))
+        self.assertEqual(updated["auth"]["accessToken"], "token-fresh")
+        self.assertEqual(updated["auth"]["lastRefreshTime"], 2000)
+        self.assertIn("已自动同步客户端最新登录凭据到「a」", warnings)
+        self.assertEqual(len(signin.load_registry()["accounts"]), 2)
+
+    def test_stale_client_session_does_not_overwrite_newer_snapshot(self):
+        self.bind("a", credential(uid=UID_A, token="token-new"))
+        snap = signin.credential_path(signin.find_account("a"))
+        snap_json = json.loads(Path(snap).read_text(encoding="utf-8"))
+        snap_json["auth"]["lastRefreshTime"] = 3000
+        Path(snap).write_text(json.dumps(snap_json), encoding="utf-8")
+        stale = credential(uid=UID_A, token="token-old")
+        stale["auth"]["lastRefreshTime"] = 1000
+        self.write_client(stale)
+
+        warnings = []
+        signin.sync_client_snapshot(warnings)
+
+        updated = json.loads(Path(snap).read_text(encoding="utf-8"))
+        self.assertEqual(updated["auth"]["accessToken"], "token-new")
+        self.assertEqual(warnings, [])
+
+    def test_unbound_client_uid_is_not_added(self):
+        self.bind("a")
+        self.write_client(credential(uid=UID_LIVE, token="token-live"))
+        warnings = []
+        signin.sync_client_snapshot(warnings)
+        self.assertEqual([a["name"] for a in signin.load_registry()["accounts"]], ["a"])
+        self.assertEqual(warnings, [])
+
+    def test_corrupt_client_file_is_ignored(self):
+        self.bind("a")
+        self.client_file.write_text("not json", encoding="utf-8")
+        warnings = []
+        signin.sync_client_snapshot(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual([a["name"] for a in signin.load_registry()["accounts"]], ["a"])
+
+    def test_profile_login_syncs_matching_snapshot(self):
+        self.bind("a", credential(uid=UID_A, token="token-old"))
+        snap = signin.credential_path(signin.find_account("a"))
+        snap_json = json.loads(Path(snap).read_text(encoding="utf-8"))
+        snap_json["auth"]["lastRefreshTime"] = 1000
+        Path(snap).write_text(json.dumps(snap_json), encoding="utf-8")
+
+        profiles = self.root / "profiles" / "acc-a" / "config" / "auth"
+        profiles.mkdir(parents=True)
+        profile_session = credential(uid=UID_A, token="token-profile")
+        profile_session["auth"]["lastRefreshTime"] = 5000
+        (profiles / "workbuddy-desktop.info").write_text(
+            json.dumps(profile_session), encoding="utf-8")
+        with patch.dict(os.environ, {"WORKBUDDY_PROFILES_DIR": str(self.root / "profiles")}):
+            warnings = []
+            signin.sync_client_snapshot(warnings)
+
+        updated = json.loads(Path(signin.credential_path(
+            signin.find_account("a"))).read_text(encoding="utf-8"))
+        self.assertEqual(updated["auth"]["accessToken"], "token-profile")
+        self.assertIn("已自动同步客户端最新登录凭据到「a」", warnings)
+
+    def test_profile_login_for_unknown_uid_is_ignored(self):
+        self.bind("a")
+        profiles = self.root / "profiles" / "acc-b" / "config" / "auth"
+        profiles.mkdir(parents=True)
+        (profiles / "workbuddy-desktop.info").write_text(
+            json.dumps(credential(uid=UID_LIVE, token="token-live")), encoding="utf-8")
+        with patch.dict(os.environ, {"WORKBUDDY_PROFILES_DIR": str(self.root / "profiles")}):
+            warnings = []
+            signin.sync_client_snapshot(warnings)
+        self.assertEqual(warnings, [])
+        self.assertEqual([a["name"] for a in signin.load_registry()["accounts"]], ["a"])
+
+
 if __name__ == "__main__":
     unittest.main()
