@@ -4,6 +4,10 @@
 # 本脚本按同样的粒度把它们摘掉，不碰 QoderDailyCredits（那个由
 # uninstall-qoder-windows.ps1 负责）。
 #
+# 顺带清理可选的 WorkBuddyLightUp（只有 install-windows.ps1 -WithLightup 才创建）：
+# 它存在就删、不存在就跳过，而且复用已经拿到的全量任务列表，不额外查询。
+# 这样「这个安装器装过什么」和「本脚本该摘什么」始终对得上。
+#
 # 沿用 uninstall-qoder-macos.sh 的原则：注销失败时绝不能报成功。Windows 上没有
 # 「配置文件」这一步——Register-ScheduledTask 的全部状态就在任务定义里，
 # Unregister 成功即彻底移除，所以这里只需要回读确认。
@@ -58,6 +62,7 @@ if (-not (Get-Command -Name "Get-ScheduledTask" -ErrorAction SilentlyContinue)) 
 $failed = @()
 $removed = @()
 $absent = @()
+$optionalRemoved = @()
 
 try {
     $tasks = @(Get-ScheduledTask -ErrorAction Stop)
@@ -107,6 +112,38 @@ foreach ($name in $taskNames) {
     $removed += $name
 }
 
+# 可选任务：只有 install-windows.ps1 -WithLightup 才创建，所以它不进上面的固定名单
+# （否则每次都会打印一行「未安装，跳过」）。存在就删、不存在就静默跳过。
+# 这里故意复用上面拿到的 $tasks，不再单独 Get-ScheduledTask —— 默认安装的机器上
+# 这条分支连一次查询都不会多花。
+$optionalName = "WorkBuddyLightUp"
+$optionalFound = @($tasks | Where-Object {
+    $_.TaskName -eq $optionalName -and $_.TaskPath -eq $taskPath
+})
+if ($optionalFound.Count -gt 0) {
+    Write-Host ("  {0,-22}" -f $optionalName) -NoNewline
+    $manualOptional = 'Unregister-ScheduledTask -TaskName "{0}" -TaskPath "{1}" -Confirm:$false' -f $optionalName, $taskPath
+    try {
+        Unregister-ScheduledTask -TaskName $optionalName -TaskPath $taskPath -Confirm:$false -ErrorAction Stop
+        $tasks = @(Get-ScheduledTask -ErrorAction Stop)
+        if (@($tasks | Where-Object {
+            $_.TaskName -eq $optionalName -and $_.TaskPath -eq $taskPath
+        }).Count -gt 0) {
+            Write-Host " 命令返回成功但任务仍在" -ForegroundColor Red
+            Write-Host "      可手动执行：$manualOptional" -ForegroundColor Yellow
+            $failed += $optionalName
+        } else {
+            Write-Host " 已删除（可选任务）" -ForegroundColor Green
+            $optionalRemoved += $optionalName
+        }
+    } catch {
+        Write-Host " 删除或确认失败" -ForegroundColor Red
+        Write-Host ("      {0}" -f $_.Exception.Message) -ForegroundColor Red
+        Write-Host "      可手动执行：$manualOptional" -ForegroundColor Yellow
+        $failed += $optionalName
+    }
+}
+
 # 同名任务可能注册在别的任务路径下，这里只提醒，不越权去删。
 # MSFT_ScheduledTask 实例上只有 TaskName、没有 Name，而 StrictMode 下取不存在的
 # 属性会直接抛 PropertyNotFound，所以这里必须用 TaskName。
@@ -146,6 +183,9 @@ if ($failed.Count -gt 0) {
 
 Write-Host "完成：定时任务已全部清除。" -ForegroundColor Green
 Write-Host ("  删除 {0} 个 · 本就未装 {1} 个" -f $removed.Count, $absent.Count) -ForegroundColor DarkGray
+if ($optionalRemoved.Count -gt 0) {
+    Write-Host ("  另有可选任务已删除：{0}" -f ($optionalRemoved -join "、")) -ForegroundColor DarkGray
+}
 Write-Host ""
 Write-Host "任务计划程序里没有残留；注册表、环境变量和脚本文件本来就没动过。" -ForegroundColor DarkGray
 Write-Host ("以后想恢复：powershell -ExecutionPolicy Bypass -File .\{0}" -f $installer) -ForegroundColor DarkGray

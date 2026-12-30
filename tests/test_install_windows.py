@@ -115,22 +115,43 @@ $fake = New-Module -ArgumentList $TracePath, $Scenario, (Split-Path $Installer) 
         Register-ScheduledTask, Get-ScheduledTask, Get-ScheduledTaskInfo
 }
 Import-Module $fake -Force
-& $Installer
+# 安装参数从旁路文件读，不走命令行：powershell.exe -File 对以 - 开头、带引号或反斜杠的
+# 参数解析得并不可靠，实测会静默丢掉。而且要用 @hashtable 才叫「按名字传参」——
+# @array 只是按位置传，第一个位置正好是 [switch]，参数会被吞掉。
+$argFile = Join-Path (Split-Path -LiteralPath $Installer) 'installer-args.txt'
+$installerArgs = @{}
+if (Test-Path -LiteralPath $argFile) {
+    foreach ($line in Get-Content -LiteralPath $argFile) {
+        if (-not $line) { continue }
+        $key, $value = $line -split '=', 2
+        if ([string]::IsNullOrEmpty($value)) { $installerArgs[$key] = $true }
+        else { $installerArgs[$key] = $value }
+    }
+}
+& $Installer @installerArgs
 exit $LASTEXITCODE
 '''
 
 
 @unittest.skipUnless(SHELLS, "Windows PowerShell is required for installer tests")
 class WindowsInstallerTests(unittest.TestCase):
-    def run_installer(self, shell, scenario, prefix="workbuddy installer 空格 ", neutral_cwd=False):
+    def run_installer(self, shell, scenario, prefix="workbuddy installer 空格 ", neutral_cwd=False,
+                      with_notify=True, with_lightup=False, extra_args=()):
         with tempfile.TemporaryDirectory(prefix=prefix) as temp:
             root = Path(temp)
             installer = root / "install-windows.ps1"
             shutil.copyfile(ROOT / "install-windows.ps1", installer)
             (root / "signin.py").touch()
+            if with_notify:
+                (root / "notify.py").touch()
+            if with_lightup:
+                (root / "lightup.py").touch()
             (root / "pythonw.exe").touch()
             harness = root / "harness.ps1"
             harness.write_text(HARNESS, encoding="utf-8-sig")
+            if extra_args:
+                (root / "installer-args.txt").write_text(
+                    "\n".join(extra_args) + "\n", encoding="utf-8")
             trace = root / "trace.jsonl"
             cwd = None
             if neutral_cwd:
@@ -162,7 +183,9 @@ class WindowsInstallerTests(unittest.TestCase):
                                  [("register", DAILY), ("register", POLL),
                                   ("get", DAILY), ("info", DAILY),
                                   ("get", POLL), ("info", POLL)])
-                for event, mode, seconds in zip(events[:2], ("silent", "silent-poll"), (600, 300)):
+                for event, mode, seconds, label, tail in zip(
+                        events[:2], ("silent", "silent-poll"), (600, 300),
+                        ("签到", "成长轮询"), (" --always", "")):
                     value = event["value"]
                     self.assertEqual(value["path"], "\\")
                     self.assertTrue(value["force"])
@@ -172,7 +195,11 @@ class WindowsInstallerTests(unittest.TestCase):
                     self.assertEqual(value["settings"]["Seconds"], seconds)
                     self.assertTrue(value["settings"]["StartWhenAvailable"])
                     self.assertTrue(value["settings"]["Hidden"])
-                    self.assertRegex(value["action"]["Arguments"], '^".*signin[.]py" ' + mode + '$')
+                    # 默认走 notify.py 包装：pythonw 下 stdout 是黑洞，结果只进日志，
+                    # 没有这层包装就永远看不到失败。--always 只属于每日签到。
+                    self.assertRegex(
+                        value["action"]["Arguments"],
+                        '^".*notify[.]py" ' + label + ' ".*signin[.]py" ' + mode + tail + '$')
                 self.assertEqual(events[0]["value"]["triggers"]["At"], "00:05")
                 self.assertEqual([t["At"] for t in events[1]["value"]["triggers"]],
                                  ["01:00", "05:00", "09:00", "13:00", "17:00", "21:00"])
@@ -197,7 +224,9 @@ class WindowsInstallerTests(unittest.TestCase):
                     action = event["value"]["action"]
                     self.assertIn("[brackets]", action["Execute"])
                     self.assertIn("[brackets]", action["Arguments"])
-                    self.assertTrue(action["Arguments"].endswith('signin.py" ' + mode))
+                    # notify.py 与 signin.py 同目录，方括号目录必须能原样解析成字面路径。
+                    self.assertRegex(action["Arguments"],
+                                     r'signin[.]py" ' + mode + r'(\s--always)?$')
 
     def test_registration_error_stops_even_when_old_tasks_can_be_read(self):
         # The mock reads return Ready even after registration fails: existing tasks
@@ -230,6 +259,77 @@ class WindowsInstallerTests(unittest.TestCase):
             with self.subTest(shell=shell):
                 result, events = self.run_installer(shell, "principal-error")
                 self.assert_failed(result)
+                self.assertEqual(events, [])
+
+    def test_missing_notify_script_refuses_instead_of_installing_silently(self):
+        # 静默任务唯一的出口是 notify.py。缺了它硬装上去，任务会「成功运行但什么都看不到」，
+        # 比装不上更难查，所以这里必须直接失败。
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(shell, "success", with_notify=False)
+                self.assert_failed(result)
+                self.assertIn("notify.py", result.stdout)
+                self.assertIn("-NoNotify", result.stdout)
+                self.assertEqual(events, [])
+
+    def test_no_notify_switch_falls_back_to_bare_commands(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(
+                    shell, "success", with_notify=False, extra_args=["NoNotify"])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for event, mode in zip(events[:2], ("silent", "silent-poll")):
+                    self.assertRegex(event["value"]["action"]["Arguments"],
+                                     '^".*signin[.]py" ' + mode + '$')
+
+    def test_with_lightup_registers_a_third_optional_task(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(
+                    shell, "success", with_lightup=True, extra_args=["WithLightup"])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("三个定时任务已就位", result.stdout)
+                self.assertEqual([(e["kind"], e["name"]) for e in events],
+                                 [("register", DAILY), ("register", POLL),
+                                  ("register", "WorkBuddyLightUp"),
+                                  ("get", DAILY), ("info", DAILY),
+                                  ("get", POLL), ("info", POLL),
+                                  ("get", "WorkBuddyLightUp"), ("info", "WorkBuddyLightUp")])
+                light = events[2]["value"]
+                self.assertRegex(light["action"]["Arguments"],
+                                 '^".*notify[.]py" 活跃地图 ".*lightup[.]py" silent$')
+                # 默认与轮询同频，但晚 10 分钟：lightup 不参与 signin 的运行锁，
+                # 同时起会并发打接口，还会让 notify 把两边的日志行认错。
+                self.assertEqual([t["At"] for t in light["triggers"]],
+                                 ["01:10", "05:10", "09:10", "13:10", "17:10", "21:10"])
+                self.assertGreaterEqual(light["settings"]["Seconds"], 600)
+
+    def test_lightup_accepts_a_single_explicit_time(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(
+                    shell, "success", with_lightup=True,
+                    extra_args=["WithLightup", "LightupAt=07:15"])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([t["At"] for t in events[2]["value"]["triggers"]], ["07:15"])
+
+    def test_lightup_switch_without_the_script_refuses(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(
+                    shell, "success", with_lightup=False, extra_args=["WithLightup"])
+                self.assert_failed(result)
+                self.assertIn("lightup.py", result.stdout)
+                self.assertEqual(events, [])
+
+    def test_lightup_time_is_validated(self):
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                result, events = self.run_installer(
+                    shell, "success", with_lightup=True,
+                    extra_args=["WithLightup", "LightupAt=25:99"])
+                self.assert_failed(result)
+                self.assertIn("HH:mm", result.stdout)
                 self.assertEqual(events, [])
 
 

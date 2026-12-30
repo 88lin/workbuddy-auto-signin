@@ -176,6 +176,8 @@ powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
 
 两个任务都零 Token、无窗口、关机错过后下次开机自动补跑。装完后终端会打印结果和下次运行时间。
 
+默认这两个任务都经过 `notify.py` 包一层，跑完用系统 Toast 通知你（见 [附加脚本](#-附加脚本系统通知与活跃地图点亮)）。加 `-NoNotify` 退回裸命令；加 `-WithLightup` 会另建一个 `WorkBuddyLightUp`（默认每天 6 次）——不开 WorkBuddy 也能续上活跃地图。
+
 脚本仅在两个任务注册成功、且都能读取到任务和运行信息后显示「完成 / 两个定时任务已就位」。任一步失败都会报告出错阶段和任务名，并以退出码 `1` 结束；若已有部分任务注册成功，会列出并保留，解决问题后重跑即可更新同名任务。
 
 > [!TIP]
@@ -310,6 +312,72 @@ python signin.py auto --account current     # 只跑客户端当前登录账号�
 ```
 
 </details>
+
+---
+
+## 🔔 附加脚本：系统通知与活跃地图点亮
+
+两个可选的附加脚本。`install-windows.ps1` **默认接上第一个**（不想要就加 `-NoNotify`），第二个需要显式开关 `-WithLightup`。两者都不改动 `signin.py` 一个字：`notify.py` 只读日志，`lightup.py` 靠 `import signin` 复用底层函数。
+
+### notify.py · 把静默结果变成系统通知
+
+`pythonw` 下 stdout 是黑洞，签到和轮询的结果只写进 `signin.log` —— 也就是说**跑失败了你根本不会知道**。`notify.py` 在子进程启动前记下日志文件的字节偏移，跑完读新增的行、解析 JSON，再用 Windows Toast 弹一条通知，最后原样透传退出码。
+
+```powershell
+# 手动试一条（会真的弹通知，签到幂等，重复跑只报「已签过」）
+python notify.py 签到 signin.py silent --always
+```
+
+| 情况 | 是否弹通知 |
+|---|---|
+| 真的领到东西（`CLAIMED` / 成长中心有收益 / `LIT`） | 弹 |
+| `needs_attention: true` 或子进程退出码非 0 | 弹，标题带「异常」、正文前缀「【需处理】」 |
+| 空跑（`ALREADY`、轮询无事可做） | **静默**，一天正常只有 1~3 条 |
+| 传了 `--always`（每日签到用） | 无论结果都弹一条，否则「没弹」分不清是没跑还是跑成功了 |
+
+超时按命令分级，与上游预算和计划任务时限对齐：签到类 480 秒（`signin.py` 预算 420 / 任务时限 10 分钟）、轮询类 260 秒（预算 180~240 / 任务时限 5 分钟）。早先一刀切 300 秒会让签到在第 300 秒被掐死、每天误报一条异常。需要整体覆盖就设 `WB_NOTIFY_TIMEOUT`（30~1200 秒，非法值忽略）。
+
+不想要通知：重跑安装脚本时加 `-NoNotify`，两个任务会退回裸 `signin.py`。
+
+### lightup.py · 可选：点亮当天的活跃地图
+
+活跃分本来靠你用客户端**真实产生**（正常用一天 WorkBuddy，热力图自己就涂上了）。`lightup.py` 只在「整天没打开 WorkBuddy」时兜底：先查今日活跃分，已点亮就直接返回、不发任何事件；未点亮才依次尝试上报一条「已完成的桌面对话」事件 → 换域名再报一次 → 仍不足则发一句真实短对话（`max_tokens=64`）。
+
+```bash
+python lightup.py status    # 只查今日活跃分，不写任何事件
+python lightup.py           # 点亮，输出到 stdout
+python lightup.py silent    # 点亮，结果写 signin.log（配合定时任务）
+```
+
+默认**不排期**（它要构造客户端埋点，属规则模拟，不该悄悄替你跑）。但如果你不是天天打开 WorkBuddy，就该让它定时兜底——装任务时带上开关：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -WithLightup
+# 只想跑一次也可以指定时间
+powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -WithLightup -LightupAt "22:30"
+```
+
+三个任务最终都是同一个形状：**操作字段指向 `notify.py`，由它在子进程里拉起真正干活的脚本**。
+
+```text
+Windows 任务计划程序（taskschd.msc）
+│
+├─ WorkBuddyAutoSignin   每天 00:05
+│    └─ pythonw notify.py 签到 signin.py silent --always
+│
+├─ WorkBuddyGrowthPoll   01/05/09/13/17/21 点
+│    └─ pythonw notify.py 成长轮询 signin.py silent-poll
+│
+└─ WorkBuddyLightUp      01/05/09/13/17/21 点（+:10 分，见下）
+     └─ pythonw notify.py 活跃地图 lightup.py silent
+```
+
+`WorkBuddyLightUp` 默认与轮询同频、一天 6 次，但**每个时间点晚 10 分钟**（01:10 / 05:10 / … / 21:10）。原因很实际：`lightup.py` 不参与 `signin.py` 的运行锁，两个任务同时起会并发打接口；更要紧的是两者同时往 `signin.log` 写，`notify.py` 靠「读本轮新增行」取结果，就会把对方的记录当成自己的，通知标题与内容对不上号。错开十分钟互不干扰，也不影响当天点亮的时效。
+
+注意两点：
+
+- 重跑安装脚本**不加** `-WithLightup` 不会删掉它，要撤掉得手敲 `Unregister-ScheduledTask -TaskName "WorkBuddyLightUp" -Confirm:$false`，或直接跑 `uninstall-windows.ps1`（它会顺带清理这个可选任务）。
+- 点亮依赖构造客户端埋点、必要时还发一次真实模型调用，**属于对官方规则的自动化模拟**，有账号风险，也会消耗少量积分；开销只发生在「当天还没点亮」的那一轮，之后几轮都是纯查询。`python lightup.py status` 是纯只读的，可以先用它看看当天到底有没有点亮。
 
 ---
 
@@ -473,6 +541,7 @@ Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现
 | `WORKBUDDY_BUDGET_SECONDS` | 单次运行的网络请求时间预算。签到类命令默认 `420`（7 分钟）、上限 `540`；`silent-poll` / `silent-growth` 轮询默认 `180`、上限 `240`。**Windows 上须为正数且小于对应计划任务的 `ExecutionTimeLimit`**（macOS launchd 无此限制）。非法值、`≤0` 或超上限都会夹到安全值，并在输出里附 `config_warning` |
 | `WORKBUDDY_GROWTH_LOG_EMPTY` | 设为 `1`（或 `true`/`yes`/`on`）时，`silent-poll` 连空跑也写日志；默认只在领到东西或出错时记录 |
 | `WORKBUDDY_CAMPAIGN_CODES` | 可选：逗号分隔的官方 `portal/activity/tasks` 活动码列表；未设时自动扫描横幅关联与内置活动码 |
+| `WB_NOTIFY_TIMEOUT` | 仅 `notify.py`：覆盖子进程超时秒数（30~1200），默认按命令分级（签到 480 / 轮询 260）。非法值忽略 |
 
 </details>
 
