@@ -397,6 +397,64 @@ class AuthTests(unittest.TestCase):
             with patch("os.path.exists", side_effect=lambda path: path == expected):
                 self.assertEqual(signin.find_auth_file()[0], expected)
 
+    def test_windows_vscode_extension_auth_path(self):
+        # issue #69：只有 VSCode CodeBuddy 扩展登录态时，凭据文件名带 @vscode 后缀。
+        home = Path(self.temp.name)
+        local = home / "AppData" / "Local"
+        expected = str(local / signin.VSCODE_AUTH_BASENAME)
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(local)}, clear=False), \
+                patch("os.path.expanduser", return_value=str(home)), \
+                patch("os.path.exists", side_effect=lambda path: path == expected):
+            found, looked_in = signin.find_auth_file()
+        self.assertEqual(found, expected)
+        self.assertIn(expected, looked_in)
+
+    def test_vscode_auth_ranks_after_desktop_and_cli(self):
+        home = Path(self.temp.name)
+        local = home / "AppData" / "Local"
+        desktop = local / signin.AUTH_BASENAME
+        ai_desktop = local / signin.AI_AUTH_BASENAME
+        cli = local / signin.CLI_AUTH_BASENAME
+        vscode = local / signin.VSCODE_AUTH_BASENAME
+        for p in (desktop, ai_desktop, cli, vscode):
+            p.parent.mkdir(parents=True, exist_ok=True)
+
+        def found():
+            with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(local)}, clear=False), \
+                    patch("os.path.expanduser", return_value=str(home)):
+                return signin.find_auth_file()[0]
+
+        vscode.touch()
+        self.assertEqual(found(), str(vscode))
+        cli.touch()
+        self.assertEqual(found(), str(cli))
+        ai_desktop.touch()
+        self.assertEqual(found(), str(ai_desktop))
+        desktop.touch()
+        self.assertEqual(found(), str(desktop))
+
+    def test_vscode_auth_plaintext_needs_no_desktop_runtime(self):
+        # 扩展凭据是明文 JSON（domain=www.codebuddy.cn）：没有桌面端可执行程序也能直接用。
+        home = Path(self.temp.name)
+        local = home / "AppData" / "Local"
+        vscode = local / signin.VSCODE_AUTH_BASENAME
+        vscode.parent.mkdir(parents=True, exist_ok=True)
+        value = session("synthetic-vscode-token")
+        value["auth"].pop("endpoint", None)
+        value["auth"]["domain"] = "www.codebuddy.cn"
+        vscode.write_text(json.dumps(value), encoding="utf-8")
+        with patch.dict(os.environ, {"WORKBUDDY_AUTH_FILE": "", "LOCALAPPDATA": str(local)}, clear=False), \
+                patch("os.path.expanduser", return_value=str(home)), \
+                patch.object(signin, "find_workbuddy_runtime",
+                             side_effect=AssertionError("明文凭据不应查找桌面端运行时")):
+            path = signin.find_auth_file()[0]
+            self.assertEqual(path, str(vscode))
+            resolved = signin.resolve_session(signin.load_session(path))
+            headers = signin.build_headers(resolved)
+        self.assertEqual(headers["Authorization"], "Bearer synthetic-vscode-token")
+        self.assertEqual(headers["X-User-Id"], "synthetic-user")
+        self.assertEqual(signin.session_endpoint(resolved), signin.DEFAULT_ENDPOINT)
+
     def test_migrated_workbuddy_auth_path_takes_priority_over_legacy(self):
         home = Path(self.temp.name)
         local = home / "AppData" / "Local"
