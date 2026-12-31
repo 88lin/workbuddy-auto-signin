@@ -76,7 +76,7 @@
 
 ## 📋 前置条件
 
-- ✅ 已安装并**登录过 WorkBuddy 桌面端**（登录后自动写出凭据文件，脚本靠它鉴权；Windows 上的 **WorkBuddy AI 版**也会自动识别，见[工作原理](#workbuddy-ai)）；**Windows / Linux** 没装桌面端时，登录过 [CodeBuddy CLI](https://www.codebuddy.cn) 也可以，脚本会自动探测它的凭据
+- ✅ 已安装并**登录过 WorkBuddy 桌面端**（登录后自动写出凭据文件，脚本靠它鉴权；Windows 上的 **WorkBuddy AI 版**也会自动识别，见[工作原理](#workbuddy-ai)）；**Windows / Linux** 没装桌面端时，登录过 [CodeBuddy CLI](https://www.codebuddy.cn) 也可以，脚本会自动探测它的凭据；Windows 上只登录了 **VSCode 的 CodeBuddy 扩展**（未装桌面端/CLI）也会自动探测其凭据
 - ✅ 本机有 **Python 3**（任意版本，无需任何第三方包）
 - ✅ Windows 用模式 B 定时（含 Qoder CN）需要 **Windows 8 及以上**：`.ps1` 依赖系统自带的 `ScheduledTasks` 模块，Windows 7 没有这个组件、升级 PowerShell 也补不上，`schtasks.exe` 不是同一套。实测环境是 Windows 10 22H2 + Windows PowerShell 5.1；Windows 11 只在 CI 里跑过，未做真机验证
 - ⬜ 可选：装了 `git` 就能直接 `clone`；没有的话去仓库页面 **Code → Download ZIP** 解压，效果一样

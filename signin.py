@@ -104,6 +104,9 @@ RUNTIME_LAYOUTS = {
 #  JSON 结构与桌面端一致，签到/成长中心接口全部照常工作）
 CLI_AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth",
                                  "Tencent-Cloud.coding-copilot.info")
+# Windows VSCode CodeBuddy 扩展凭据（issue #69 实测：明文 JSON、结构与 CLI 一致）。
+VSCODE_AUTH_BASENAME = os.path.join("CodeBuddyExtension", "Data", "Public", "auth",
+                                    "Tencent-Cloud.coding-copilot@vscode.info")
 
 # 伪 HTTP 码：区分"没拿到响应"的两种原因
 CODE_NO_NETWORK = -1   # 连不上/超时
@@ -832,6 +835,7 @@ def find_auth_file():
         os.path.join(new_auth_dir, "workbuddy-desktop-ai.info"),              # 5.13.1+ 桌面端（AI 版）
         os.path.join(local, AI_AUTH_BASENAME),                                # Windows 桌面端（AI 版，旧位置）
         os.path.join(local, CLI_AUTH_BASENAME),                               # Windows CodeBuddy CLI / 插件
+        os.path.join(local, VSCODE_AUTH_BASENAME),                            # Windows VSCode CodeBuddy 扩展
         os.path.join(home, "Library", "Application Support", AUTH_BASENAME),  # macOS 桌面端（旧位置）
         os.path.join(xdg_data, CLI_AUTH_BASENAME),                            # Linux CodeBuddy CLI
     ]
