@@ -881,8 +881,10 @@ CREDENTIAL_REWRITE_WINDOW_SECONDS = 10.0
 def _credential_recently_written(auth_file, window=CREDENTIAL_REWRITE_WINDOW_SECONDS):
     """凭据文件是否在重写窗口内被改写过；取不到时间戳或时间戳在未来时按未改写处理。"""
     try:
-        age = time.time() - os.path.getmtime(auth_file)
-        return 0 <= age <= window
+        # Windows 上同一时刻的文件时间和系统时间转成浮点秒后可能相差一个舍入单位。
+        mtime_ns = os.stat(auth_file).st_mtime_ns
+        age_ns = time.time_ns() - mtime_ns
+        return 0 <= age_ns <= int(window * 1_000_000_000)
     except OSError:
         return False
 

@@ -565,6 +565,18 @@ class CredentialRewriteRetryTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         sleep.assert_not_called()
 
+    def test_rewrite_window_includes_both_endpoints_to_the_nanosecond(self):
+        self.auth_file.write_bytes(b"{")
+        mtime_ns = self.auth_file.stat().st_mtime_ns
+        window_ns = int(signin.CREDENTIAL_REWRITE_WINDOW_SECONDS * 1_000_000_000)
+        for age_ns, retries in ((-1, 0), (0, 1), (window_ns, 1), (window_ns + 1, 0)):
+            with self.subTest(age_ns=age_ns):
+                with patch.object(signin.time, "time_ns", return_value=mtime_ns + age_ns), \
+                        patch.object(signin.time, "sleep") as sleep, \
+                        self.assertRaises(json.JSONDecodeError):
+                    signin.load_session_retry(self.auth_file, attempts=2)
+                self.assertEqual(sleep.call_count, retries)
+
     def test_future_timestamp_fails_without_waiting(self):
         self.auth_file.write_text("{}", encoding="utf-8")
         future = time.time() + signin.CREDENTIAL_REWRITE_WINDOW_SECONDS + 3600
