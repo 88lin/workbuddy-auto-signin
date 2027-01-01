@@ -879,9 +879,10 @@ CREDENTIAL_REWRITE_WINDOW_SECONDS = 10.0
 
 
 def _credential_recently_written(auth_file, window=CREDENTIAL_REWRITE_WINDOW_SECONDS):
-    """凭据文件是否在重写窗口内被改写过；取不到时间戳时按未改写处理。"""
+    """凭据文件是否在重写窗口内被改写过；取不到时间戳或时间戳在未来时按未改写处理。"""
     try:
-        return time.time() - os.path.getmtime(auth_file) <= window
+        age = time.time() - os.path.getmtime(auth_file)
+        return 0 <= age <= window
     except OSError:
         return False
 
@@ -891,8 +892,9 @@ def load_session_retry(auth_file, attempts=3, delay=2.0):
 
     - 文件被占用（PermissionError）：重试策略与 read_credential_bytes 一致。
     - 客户端重写窗口：最近刚被改写过的文件读到空/半截 JSON，或读到缺少 auth/account
-      的中间态（AuthError）时，按同一尝试预算延迟重读；文件早已损坏或缺少登录态则
-      立即原样抛出，不白等。
+      的中间态（AuthError 且 reason 为 MISSING_SESSION）时，按同一尝试预算延迟重读；
+      文件早已损坏、缺少登录态，或其它 AuthError（如 INVALID_FORMAT）则立即原样抛出，
+      不白等。
     """
     last = None
     for i in range(attempts):
@@ -903,6 +905,8 @@ def load_session_retry(auth_file, attempts=3, delay=2.0):
         except PermissionError as e:
             last = e
         except (json.JSONDecodeError, UnicodeDecodeError, AuthError) as e:
+            if isinstance(e, AuthError) and e.reason != "MISSING_SESSION":
+                raise
             last = e
             if not _credential_recently_written(auth_file):
                 raise

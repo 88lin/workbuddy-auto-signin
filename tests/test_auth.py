@@ -546,6 +546,35 @@ class CredentialRewriteRetryTests(unittest.TestCase):
                 self.assertEqual(len(calls), 2)
                 sleep.assert_called_once_with(2.0)
 
+    def test_recent_invalid_format_fails_without_waiting(self):
+        bad = session()
+        bad["account"]["uid"] = 12345
+        self.auth_file.write_text(json.dumps(bad), encoding="utf-8")
+        calls = []
+        original = signin.load_session
+
+        def counting_load(path):
+            calls.append(path)
+            return original(path)
+
+        with patch.object(signin, "load_session", side_effect=counting_load), \
+                patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
+            signin.load_session_retry(self.auth_file)
+        self.assertEqual(caught.exception.reason, "INVALID_FORMAT")
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_future_timestamp_fails_without_waiting(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
+        future = time.time() + signin.CREDENTIAL_REWRITE_WINDOW_SECONDS + 3600
+        os.utime(self.auth_file, (future, future))
+        with patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
+            signin.load_session_retry(self.auth_file)
+        self.assertEqual(caught.exception.reason, "MISSING_SESSION")
+        sleep.assert_not_called()
+
     def test_stale_corrupt_credential_fails_without_waiting(self):
         cases = (
             ("truncated-json", b"{", json.JSONDecodeError),
