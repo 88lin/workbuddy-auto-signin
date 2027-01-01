@@ -519,23 +519,78 @@ class CredentialRewriteRetryTests(unittest.TestCase):
             signin.load_session_retry(self.auth_file, attempts=3, delay=2.0)
         self.assertEqual([call.args for call in sleep.call_args_list], [(2.0,), (2.0,)])
 
+    def test_retry_recovers_from_intermediate_sessionless_json(self):
+        cases = (
+            ("empty-object", {}),
+            ("null-fields", {"auth": None, "account": None}),
+            ("account-only", {"account": {"uid": "synthetic-user"}}),
+        )
+        for name, intermediate in cases:
+            with self.subTest(kind=name):
+                self.auth_file.write_text(json.dumps(intermediate), encoding="utf-8")
+                original = signin.load_session
+                calls = []
+
+                def flaky_load(path):
+                    calls.append(path)
+                    return original(path)
+
+                def complete_rewrite(seconds):
+                    if len(calls) == 1:
+                        self.auth_file.write_text(json.dumps(session()), encoding="utf-8")
+
+                with patch.object(signin, "load_session", side_effect=flaky_load), \
+                        patch.object(signin.time, "sleep", side_effect=complete_rewrite) as sleep:
+                    loaded = signin.load_session_retry(self.auth_file)
+                self.assertEqual(loaded["account"]["uid"], "synthetic-user")
+                self.assertEqual(len(calls), 2)
+                sleep.assert_called_once_with(2.0)
+
     def test_stale_corrupt_credential_fails_without_waiting(self):
-        self.auth_file.write_bytes(b"{")
+        cases = (
+            ("truncated-json", b"{", json.JSONDecodeError),
+            ("partial-utf8", b'{"auth": "\xe4\xb8', UnicodeDecodeError),
+        )
+        for name, content, error in cases:
+            with self.subTest(kind=name):
+                self.auth_file.write_bytes(content)
+                old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
+                os.utime(self.auth_file, (old, old))
+                calls = []
+                original = signin.load_session
+
+                def counting_load(path):
+                    calls.append(path)
+                    return original(path)
+
+                with patch.object(signin, "load_session", side_effect=counting_load), \
+                        patch.object(signin.time, "sleep") as sleep, \
+                        self.assertRaises(error):
+                    signin.load_session_retry(self.auth_file)
+                self.assertEqual(len(calls), 1)
+                sleep.assert_not_called()
+
+    def test_stale_sessionless_credential_fails_without_waiting(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
         old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
         os.utime(self.auth_file, (old, old))
-        calls = []
-        original = signin.load_session
-
-        def counting_load(path):
-            calls.append(path)
-            return original(path)
-
-        with patch.object(signin, "load_session", side_effect=counting_load), \
-                patch.object(signin.time, "sleep") as sleep, \
-                self.assertRaises(json.JSONDecodeError):
+        with patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
             signin.load_session_retry(self.auth_file)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(caught.exception.reason, "MISSING_SESSION")
         sleep.assert_not_called()
+
+    def test_status_reports_auth_error_for_stale_sessionless_credential(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
+        old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
+        os.utime(self.auth_file, (old, old))
+        with patch.object(signin.time, "sleep") as sleep, patch.object(signin, "post") as post:
+            code, out, quiet, steps = signin._run_one_account("status", self.auth_file)
+        self.assertEqual(code, 1)
+        self.assertEqual(out["result"], "NO_SESSION")
+        self.assertEqual(out["reason"], "MISSING_SESSION")
+        sleep.assert_not_called()
+        post.assert_not_called()
 
     def test_permission_error_retry_budget_is_unchanged(self):
         with patch.object(signin, "load_session",

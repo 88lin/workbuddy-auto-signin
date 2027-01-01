@@ -432,7 +432,7 @@ python signin.py bind <名字> --force
 
 Windows 按 `WORKBUDDY_EXE → 默认安装目录 → 注册表` 的顺序发现客户端。只有默认目录找不到时，才读取当前用户和本机的 32/64 位卸载注册条目，支持自定义安装目录、带空格或逗号的路径。注册表权限不足或条目失效会跳过；未登记的安装仍可用 `WORKBUDDY_EXE` 指定路径。注册表探测只读取信息，不修改注册表，也不执行卸载命令。
 
-自 **WorkBuddy 5.13.1** 起，桌面端凭据迁移至 `~/.workbuddy/auth/workbuddy-desktop.info`（迁移后旧路径 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info` 仍会保留但不再生效）。脚本优先探测新路径，旧版或未迁移环境自动回退旧路径。客户端刷新令牌或登出时会重写凭据文件；若脚本恰好在重写窗口读到空文件或半截 JSON，且文件在最近 10 秒内被改写，会按原有重试预算短暂延迟重读（最多 2 次、每次 2 秒），不会把重写瞬间误报成凭据损坏。
+自 **WorkBuddy 5.13.1** 起，桌面端凭据迁移至 `~/.workbuddy/auth/workbuddy-desktop.info`（迁移后旧路径 `CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info` 仍会保留但不再生效）。脚本优先探测新路径，旧版或未迁移环境自动回退旧路径。客户端刷新令牌或登出时会重写凭据文件；若脚本恰好在重写窗口读到空文件、半截 JSON 或缺少 `auth`/`account` 的中间态，且文件在最近 10 秒内被改写，会按原有重试预算短暂延迟重读（最多 2 次、每次 2 秒），不会把重写瞬间误报成凭据损坏。
 
 自 **WorkBuddy 5.12.1** 起，安装根目录的 `WorkBuddy.exe` 改为版本目录启动器（运行前会向标准输出打印 `activation-log`），真实 Electron 主程序位于 `versions/<版本>/WorkBuddy-app.exe`。自动发现优先从 `activation.record` 读取激活版本，再在对应目录寻找固定名称的客户端主程序（激活记录缺失或失效时按版本号降序回退），同时凭据助手支持从标准输出尾部逐行提取 JSON 回执以容忍启动器前缀日志；Windows 下 `WORKBUDDY_EXE` 指向安装根目录的 `WorkBuddy.exe` 时也会自动解析到当前激活版本的 `WorkBuddy-app.exe`，若直接指向具体版本的 `WorkBuddy-app.exe` 则原样保留。
 

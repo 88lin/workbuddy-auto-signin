@@ -887,19 +887,22 @@ def _credential_recently_written(auth_file, window=CREDENTIAL_REWRITE_WINDOW_SEC
 
 
 def load_session_retry(auth_file, attempts=3, delay=2.0):
-    """带重试的凭据读取。
+    """带重试的凭据读取与校验。
 
     - 文件被占用（PermissionError）：重试策略与 read_credential_bytes 一致。
-    - 客户端重写窗口：最近刚被改写过的文件读到空/半截 JSON 时，按同一尝试预算延迟
-      重读；文件早已损坏则立即原样抛出，不白等。
+    - 客户端重写窗口：最近刚被改写过的文件读到空/半截 JSON，或读到缺少 auth/account
+      的中间态（AuthError）时，按同一尝试预算延迟重读；文件早已损坏或缺少登录态则
+      立即原样抛出，不白等。
     """
     last = None
     for i in range(attempts):
         try:
-            return load_session(auth_file)
+            session = load_session(auth_file)
+            _validate_session(session)
+            return session
         except PermissionError as e:
             last = e
-        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        except (json.JSONDecodeError, UnicodeDecodeError, AuthError) as e:
             last = e
             if not _credential_recently_written(auth_file):
                 raise
@@ -3402,6 +3405,9 @@ def _run_one_account(action, auth_file, label=None, entry=None):
         return 2, {"result": "ERROR", "needs_attention": True,
                    "report": "登录凭据文件内容损坏（%s: %s），请重新登录 WorkBuddy 桌面端"
                              % (type(e).__name__, e)}, False, []
+    except AuthError as e:
+        # 凭据结构校验失败（如文件被重写后缺少 auth/account），输出与下方校验分支一致
+        return 1, e.output(), False, []
     except Exception as e:
         # 无读取权限等其它 IO 问题
         return 2, {"result": "ERROR", "needs_attention": True,
@@ -3409,7 +3415,6 @@ def _run_one_account(action, auth_file, label=None, entry=None):
                              % (type(e).__name__, e)}, False, []
 
     try:
-        _validate_session(session)
         if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
             raise AuthError("UID_MISMATCH")
         if action == "doctor":
