@@ -872,16 +872,39 @@ def load_session(auth_file):
         return json.load(f)
 
 
+# WorkBuddy 客户端刷新令牌或 5.13.1 auth.loss 强制登出时会重写凭据文件（先截断再写入，
+# 见 issue #59）。恰好落在重写窗口里的读取可能拿到空文件或半截 JSON：只有最近被改写过的
+# 文件才值得等一会儿重读，避免把瞬时状态误报成凭据损坏，也不拖慢真正损坏的文件。
+CREDENTIAL_REWRITE_WINDOW_SECONDS = 10.0
+
+
+def _credential_recently_written(auth_file, window=CREDENTIAL_REWRITE_WINDOW_SECONDS):
+    """凭据文件是否在重写窗口内被改写过；取不到时间戳时按未改写处理。"""
+    try:
+        return time.time() - os.path.getmtime(auth_file) <= window
+    except OSError:
+        return False
+
+
 def load_session_retry(auth_file, attempts=3, delay=2.0):
-    """带重试的凭据读取；重试策略与 read_credential_bytes 一致。"""
+    """带重试的凭据读取。
+
+    - 文件被占用（PermissionError）：重试策略与 read_credential_bytes 一致。
+    - 客户端重写窗口：最近刚被改写过的文件读到空/半截 JSON 时，按同一尝试预算延迟
+      重读；文件早已损坏则立即原样抛出，不白等。
+    """
     last = None
     for i in range(attempts):
         try:
             return load_session(auth_file)
         except PermissionError as e:
             last = e
-            if i < attempts - 1:
-                time.sleep(delay)
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            last = e
+            if not _credential_recently_written(auth_file):
+                raise
+        if i < attempts - 1:
+            time.sleep(delay)
     raise last
 
 
