@@ -474,6 +474,209 @@ class AuthTests(unittest.TestCase):
                 self.assertEqual(signin.find_auth_file()[0], str(migrated_ai))
 
 
+class CredentialRewriteRetryTests(unittest.TestCase):
+    """客户端重写凭据文件瞬间读到空/半截 JSON 时按短暂窗口延迟重读（issue #59）。"""
+
+    def setUp(self):
+        signin._start_budget()
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.auth_file = Path(self.temp.name) / "workbuddy-desktop.info"
+
+    def test_retry_recovers_when_credential_is_rewritten_mid_read(self):
+        cases = (
+            ("empty", b""),
+            ("truncated", b'{"auth": {"accessToken": "synthetic-token"'),
+            ("partial-utf8", b'{"auth": {"accessToken": "\xe4\xb8'),
+        )
+        for name, partial in cases:
+            with self.subTest(kind=name):
+                self.auth_file.write_bytes(partial)
+                original = signin.load_session
+                calls = []
+
+                def flaky_load(path):
+                    calls.append(path)
+                    try:
+                        return original(path)
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        if len(calls) == 1:
+                            # 客户端在两次读取之间写完凭据文件
+                            self.auth_file.write_text(json.dumps(session()), encoding="utf-8")
+                        raise
+
+                with patch.object(signin, "load_session", side_effect=flaky_load), \
+                        patch.object(signin.time, "sleep") as sleep:
+                    loaded = signin.load_session_retry(self.auth_file)
+                self.assertEqual(loaded["account"]["uid"], "synthetic-user")
+                self.assertEqual(len(calls), 2)
+                sleep.assert_called_once_with(2.0)
+
+    def test_persistent_recent_corruption_uses_bounded_attempts(self):
+        self.auth_file.write_bytes(b"{")
+        with patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(json.JSONDecodeError):
+            signin.load_session_retry(self.auth_file, attempts=3, delay=2.0)
+        self.assertEqual([call.args for call in sleep.call_args_list], [(2.0,), (2.0,)])
+
+    def test_retry_recovers_from_intermediate_sessionless_json(self):
+        cases = (
+            ("empty-object", {}),
+            ("null-fields", {"auth": None, "account": None}),
+            ("account-only", {"account": {"uid": "synthetic-user"}}),
+        )
+        for name, intermediate in cases:
+            with self.subTest(kind=name):
+                self.auth_file.write_text(json.dumps(intermediate), encoding="utf-8")
+                original = signin.load_session
+                calls = []
+
+                def flaky_load(path):
+                    calls.append(path)
+                    return original(path)
+
+                def complete_rewrite(seconds):
+                    if len(calls) == 1:
+                        self.auth_file.write_text(json.dumps(session()), encoding="utf-8")
+
+                with patch.object(signin, "load_session", side_effect=flaky_load), \
+                        patch.object(signin.time, "sleep", side_effect=complete_rewrite) as sleep:
+                    loaded = signin.load_session_retry(self.auth_file)
+                self.assertEqual(loaded["account"]["uid"], "synthetic-user")
+                self.assertEqual(len(calls), 2)
+                sleep.assert_called_once_with(2.0)
+
+    def test_recent_invalid_format_fails_without_waiting(self):
+        bad = session()
+        bad["account"]["uid"] = 12345
+        self.auth_file.write_text(json.dumps(bad), encoding="utf-8")
+        calls = []
+        original = signin.load_session
+
+        def counting_load(path):
+            calls.append(path)
+            return original(path)
+
+        with patch.object(signin, "load_session", side_effect=counting_load), \
+                patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
+            signin.load_session_retry(self.auth_file)
+        self.assertEqual(caught.exception.reason, "INVALID_FORMAT")
+        self.assertEqual(len(calls), 1)
+        sleep.assert_not_called()
+
+    def test_rewrite_window_includes_both_endpoints_to_the_nanosecond(self):
+        self.auth_file.write_bytes(b"{")
+        mtime_ns = self.auth_file.stat().st_mtime_ns
+        window_ns = int(signin.CREDENTIAL_REWRITE_WINDOW_SECONDS * 1_000_000_000)
+        for age_ns, retries in ((-1, 0), (0, 1), (window_ns, 1), (window_ns + 1, 0)):
+            with self.subTest(age_ns=age_ns):
+                with patch.object(signin.time, "time_ns", return_value=mtime_ns + age_ns), \
+                        patch.object(signin.time, "sleep") as sleep, \
+                        self.assertRaises(json.JSONDecodeError):
+                    signin.load_session_retry(self.auth_file, attempts=2)
+                self.assertEqual(sleep.call_count, retries)
+
+    def test_future_timestamp_fails_without_waiting(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
+        future = time.time() + signin.CREDENTIAL_REWRITE_WINDOW_SECONDS + 3600
+        os.utime(self.auth_file, (future, future))
+        with patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
+            signin.load_session_retry(self.auth_file)
+        self.assertEqual(caught.exception.reason, "MISSING_SESSION")
+        sleep.assert_not_called()
+
+    def test_stale_corrupt_credential_fails_without_waiting(self):
+        cases = (
+            ("truncated-json", b"{", json.JSONDecodeError),
+            ("partial-utf8", b'{"auth": "\xe4\xb8', UnicodeDecodeError),
+        )
+        for name, content, error in cases:
+            with self.subTest(kind=name):
+                self.auth_file.write_bytes(content)
+                old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
+                os.utime(self.auth_file, (old, old))
+                calls = []
+                original = signin.load_session
+
+                def counting_load(path):
+                    calls.append(path)
+                    return original(path)
+
+                with patch.object(signin, "load_session", side_effect=counting_load), \
+                        patch.object(signin.time, "sleep") as sleep, \
+                        self.assertRaises(error):
+                    signin.load_session_retry(self.auth_file)
+                self.assertEqual(len(calls), 1)
+                sleep.assert_not_called()
+
+    def test_stale_sessionless_credential_fails_without_waiting(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
+        old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
+        os.utime(self.auth_file, (old, old))
+        with patch.object(signin.time, "sleep") as sleep, \
+                self.assertRaises(signin.AuthError) as caught:
+            signin.load_session_retry(self.auth_file)
+        self.assertEqual(caught.exception.reason, "MISSING_SESSION")
+        sleep.assert_not_called()
+
+    def test_status_reports_auth_error_for_stale_sessionless_credential(self):
+        self.auth_file.write_text("{}", encoding="utf-8")
+        old = time.time() - signin.CREDENTIAL_REWRITE_WINDOW_SECONDS - 60
+        os.utime(self.auth_file, (old, old))
+        with patch.object(signin.time, "sleep") as sleep, patch.object(signin, "post") as post:
+            code, out, quiet, steps = signin._run_one_account("status", self.auth_file)
+        self.assertEqual(code, 1)
+        self.assertEqual(out["result"], "NO_SESSION")
+        self.assertEqual(out["reason"], "MISSING_SESSION")
+        sleep.assert_not_called()
+        post.assert_not_called()
+
+    def test_permission_error_retry_budget_is_unchanged(self):
+        with patch.object(signin, "load_session",
+                          side_effect=PermissionError(13, "locked")) as loader, \
+                patch.object(signin.time, "sleep") as sleep:
+            with self.assertRaises(PermissionError):
+                signin.load_session_retry(self.auth_file, attempts=3, delay=2.0)
+        self.assertEqual(loader.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_status_recovers_from_rewrite_window(self):
+        self.auth_file.write_bytes(b"")
+        original = signin.load_session
+        first = [True]
+
+        def flaky_load(path):
+            if first[0]:
+                first[0] = False
+                self.auth_file.write_text(json.dumps(session()), encoding="utf-8")
+                raise json.JSONDecodeError("Expecting value", "", 0)
+            return original(path)
+
+        with patch.object(signin, "load_session", side_effect=flaky_load), \
+                patch.object(signin.time, "sleep") as sleep, \
+                patch.object(signin, "post",
+                             return_value=(200, {"code": 0, "data": {"active": True}})) as post:
+            code, out, quiet, steps = signin._run_one_account("status", self.auth_file)
+        self.assertEqual(code, 0)
+        self.assertEqual(out["result"], "OK")
+        self.assertTrue(steps and steps[0]["step"] == "status" and steps[0]["http"] == 200)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.args[1]["Authorization"], "Bearer synthetic-token")
+        sleep.assert_called_once_with(2.0)
+
+    def test_status_reports_existing_error_for_persistent_corruption(self):
+        self.auth_file.write_bytes(b"{")
+        with patch.object(signin.time, "sleep"), patch.object(signin, "post") as post:
+            code, out, quiet, steps = signin._run_one_account("status", self.auth_file)
+        self.assertEqual(code, 2)
+        self.assertEqual(out["result"], "ERROR")
+        self.assertTrue(out["needs_attention"])
+        self.assertIn("不是合法 JSON", out["report"])
+        post.assert_not_called()
+
+
 @unittest.skipUnless(NODE, "Node is needed only to test the embedded helper")
 class HelperTests(unittest.TestCase):
     def setUp(self):

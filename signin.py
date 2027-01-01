@@ -872,16 +872,48 @@ def load_session(auth_file):
         return json.load(f)
 
 
+# WorkBuddy 客户端刷新令牌或 5.13.1 auth.loss 强制登出时会重写凭据文件（先截断再写入，
+# 见 issue #59）。恰好落在重写窗口里的读取可能拿到空文件或半截 JSON：只有最近被改写过的
+# 文件才值得等一会儿重读，避免把瞬时状态误报成凭据损坏，也不拖慢真正损坏的文件。
+CREDENTIAL_REWRITE_WINDOW_SECONDS = 10.0
+
+
+def _credential_recently_written(auth_file, window=CREDENTIAL_REWRITE_WINDOW_SECONDS):
+    """凭据文件是否在重写窗口内被改写过；取不到时间戳或时间戳在未来时按未改写处理。"""
+    try:
+        # Windows 上同一时刻的文件时间和系统时间转成浮点秒后可能相差一个舍入单位。
+        mtime_ns = os.stat(auth_file).st_mtime_ns
+        age_ns = time.time_ns() - mtime_ns
+        return 0 <= age_ns <= int(window * 1_000_000_000)
+    except OSError:
+        return False
+
+
 def load_session_retry(auth_file, attempts=3, delay=2.0):
-    """带重试的凭据读取；重试策略与 read_credential_bytes 一致。"""
+    """带重试的凭据读取与校验。
+
+    - 文件被占用（PermissionError）：重试策略与 read_credential_bytes 一致。
+    - 客户端重写窗口：最近刚被改写过的文件读到空/半截 JSON，或读到缺少 auth/account
+      的中间态（AuthError 且 reason 为 MISSING_SESSION）时，按同一尝试预算延迟重读；
+      文件早已损坏、缺少登录态，或其它 AuthError（如 INVALID_FORMAT）则立即原样抛出，
+      不白等。
+    """
     last = None
     for i in range(attempts):
         try:
-            return load_session(auth_file)
+            session = load_session(auth_file)
+            _validate_session(session)
+            return session
         except PermissionError as e:
             last = e
-            if i < attempts - 1:
-                time.sleep(delay)
+        except (json.JSONDecodeError, UnicodeDecodeError, AuthError) as e:
+            if isinstance(e, AuthError) and e.reason != "MISSING_SESSION":
+                raise
+            last = e
+            if not _credential_recently_written(auth_file):
+                raise
+        if i < attempts - 1:
+            time.sleep(delay)
     raise last
 
 
@@ -3379,6 +3411,9 @@ def _run_one_account(action, auth_file, label=None, entry=None):
         return 2, {"result": "ERROR", "needs_attention": True,
                    "report": "登录凭据文件内容损坏（%s: %s），请重新登录 WorkBuddy 桌面端"
                              % (type(e).__name__, e)}, False, []
+    except AuthError as e:
+        # 凭据结构校验失败（如文件被重写后缺少 auth/account），输出与下方校验分支一致
+        return 1, e.output(), False, []
     except Exception as e:
         # 无读取权限等其它 IO 问题
         return 2, {"result": "ERROR", "needs_attention": True,
@@ -3386,7 +3421,6 @@ def _run_one_account(action, auth_file, label=None, entry=None):
                              % (type(e).__name__, e)}, False, []
 
     try:
-        _validate_session(session)
         if entry and entry.get("uid") and session["account"]["uid"] != entry["uid"]:
             raise AuthError("UID_MISMATCH")
         if action == "doctor":
